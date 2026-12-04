@@ -799,6 +799,37 @@ export async function GET(
         null,
     };
 
+    // OT Viva conserva un registro por sesion. Consultar sin modificar las OT.
+    const casosVivaResp = await adminClient
+      .from("asistente_casos")
+      .select("id")
+      .eq("empresa_id", detalle.empresa_id)
+      .contains("datos", { ot_id: otId });
+
+    if (casosVivaResp.error) {
+      return jsonError(`No se pudieron consultar los casos de OT Viva: ${casosVivaResp.error.message}`, 500);
+    }
+
+    const idsCasosViva = (casosVivaResp.data ?? []).map((item) => item.id);
+    const jornadasViva: Array<{ id: string; iniciado_at: string; finalizado_at: string | null; estado: string }> = [];
+
+    if (idsCasosViva.length > 0) {
+      const sesionesVivaResp = await adminClient
+        .from("asistente_sesiones")
+        .select("id,iniciado_at,finalizado_at,estado")
+        .eq("empresa_id", detalle.empresa_id)
+        .in("caso_id", idsCasosViva)
+        .order("iniciado_at", { ascending: true });
+
+      if (sesionesVivaResp.error) {
+        return jsonError(`No se pudieron consultar las jornadas de OT Viva: ${sesionesVivaResp.error.message}`, 500);
+      }
+
+      jornadasViva.push(...(sesionesVivaResp.data ?? []).filter(
+        (item) => Boolean(item.iniciado_at),
+      ));
+    }
+
     const checklistResp = await adminClient
       .from("ot_respuestas_checklist")
       .select("id, plantilla_item_id, respuesta_texto, observacion")
@@ -1519,6 +1550,7 @@ ${checklistTextoPdf}`
       tiposServicio,
       logoUrl,
       equipoTrabajoParticipantes,
+      jornadasViva,
     }) as React.ReactElement<DocumentProps>;
 
     const buffer = await renderToBuffer(pdfElement);
