@@ -1132,7 +1132,7 @@ export function OTPdfDocument({
           </View>
         </View>
 
-        {jornadasViva.length > 0 ? (
+        {jornadasViva.length > 1 ? (
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>REGISTRO DE JORNADAS Y HORARIOS</Text>
             <View style={styles.sectionPanel}>
