@@ -559,15 +559,26 @@ function OTVivaContent() {
   }, [otId])
 
   useEffect(() => {
-    const onHidden = () => {
-      if (document.visibilityState === 'hidden' && escuchaContinuaRef.current) {
+    const onVisibility = () => {
+      const recorder = mediaRecorderRef.current
+      if (document.visibilityState === 'hidden' && recorder?.state === 'recording') {
+        // iOS puede suspender el microfono al responder una llamada.
+        // Cerrar el fragmento antes de que la UI indique una grabacion inexistente.
         escuchaContinuaRef.current = false
         setEscuchaContinuaActiva(false)
         detenerGrabacionVoz()
+      } else if (document.visibilityState === 'visible' && recorder?.state === 'recording') {
+        const track = mediaStreamRef.current?.getAudioTracks()[0]
+        if (!track || track.readyState !== 'live' || track.muted) {
+          escuchaContinuaRef.current = false
+          setEscuchaContinuaActiva(false)
+          detenerGrabacionVoz()
+          setError('La llamada interrumpio el microfono. Revisa el audio conservado y activa nuevamente la grabacion.')
+        }
       }
     }
-    document.addEventListener('visibilitychange', onHidden)
-    return () => document.removeEventListener('visibilitychange', onHidden)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => document.removeEventListener('visibilitychange', onVisibility)
   })
 
   function detenerRespuestaHablada() {
