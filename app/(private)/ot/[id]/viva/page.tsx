@@ -187,6 +187,7 @@ function OTVivaContent() {
   const [userRole, setUserRole] = useState('')
   const [asistenteIAHabilitado, setAsistenteIAHabilitado] = useState(false)
   const [vozRespuestaHabilitada, setVozRespuestaHabilitada] = useState(false)
+  const [respuestaAutomaticaVoz, setRespuestaAutomaticaVoz] = useState(false)
   const [preguntaIA, setPreguntaIA] = useState('')
   const [respuestaIA, setRespuestaIA] = useState('')
   const [reproduciendoRespuesta, setReproduciendoRespuesta] = useState(false)
@@ -644,12 +645,13 @@ function OTVivaContent() {
     return tramos
   }
 
-  async function alternarRespuestaHablada(soloAdvertencia = false, textoEspecifico?: string) {
+  async function alternarRespuestaHablada(soloAdvertencia = false, textoEspecifico?: string, respuestaNueva?: string) {
     if (reproduciendoRespuesta || preparandoAudioRespuesta) {
       detenerRespuestaHablada()
       return
     }
-    if (!ot || !respuestaIA.trim() || !vozRespuestaHabilitada) return
+    const contenidoRespuesta = (respuestaNueva ?? respuestaIA).trim()
+    if (!ot || !contenidoRespuesta || !vozRespuestaHabilitada) return
 
     detenerRespuestaHablada()
     setError('')
@@ -663,7 +665,7 @@ function OTVivaContent() {
     let inicioSolicitudPrimerAudio = 0
     let demoraPrimerAudioMs = 0
     let ultimaPausaFragmento = ''
-    const parrafos = respuestaIA.trim().split(/\n\s*\n|\n(?=\s*(?:No meter|No intervenir|Advertencia|Precaución))/i)
+    const parrafos = contenidoRespuesta.split(/\n\s*\n|\n(?=\s*(?:No meter|No intervenir|Advertencia|Precaución))/i)
       .map((p) => p.trim()).filter(Boolean)
     const advertencia = [...parrafos].reverse().find((p) => /(?:no meter|no intervenir|bloqueo|procedimiento seguro|máquina energizada|advertencia|precaución)/i.test(p))
     if (soloAdvertencia && !advertencia) {
@@ -671,7 +673,7 @@ function OTVivaContent() {
       setAvanceAudioRespuesta('No se identificó una advertencia independiente en este texto.')
       return
     }
-    const tramos = dividirRespuestaEnTramos(textoEspecifico || (soloAdvertencia ? advertencia! : respuestaIA))
+    const tramos = dividirRespuestaEnTramos(textoEspecifico || (soloAdvertencia ? advertencia! : contenidoRespuesta))
     // La advertencia se procesa de forma aislada en la reproducción normal.
     // De otro modo, un párrafo final sin salto doble podría fusionarse con la sugerencia.
     if (!textoEspecifico && !soloAdvertencia && advertencia) {
@@ -880,9 +882,15 @@ function OTVivaContent() {
         throw new Error(data?.error || 'No fue posible consultar el asistente.')
       }
 
-      setRespuestaIA(data.respuesta || '')
+      const nuevaRespuesta = String(data.respuesta || '').trim()
+      setRespuestaIA(nuevaRespuesta)
       setPreguntaIA('')
       setSuccess('Respuesta IA registrada como propuesta pendiente de validación humana.')
+      if (respuestaAutomaticaVoz && vozRespuestaHabilitada && nuevaRespuesta) {
+        // Utilizar el texto recibido: el estado respuestaIA aún no se actualizó.
+        // Safari puede impedir autoplay; el error queda visible y existe control manual.
+        void alternarRespuestaHablada(false, undefined, nuevaRespuesta)
+      }
       await loadAll()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No fue posible consultar el asistente.')
@@ -2068,6 +2076,13 @@ function OTVivaContent() {
                     {consultandoIA ? 'Consultando...' : 'Consultar asistente'}
                   </button>
 
+                  {vozRespuestaHabilitada ? (
+                    <label className="mt-3 flex items-center gap-2 text-sm text-slate-700">
+                      <input type="checkbox" checked={respuestaAutomaticaVoz} onChange={(e) => setRespuestaAutomaticaVoz(e.target.checked)} />
+                      Escuchar automáticamente las respuestas del asistente (piloto manos libres)
+                    </label>
+                  ) : null}
+
                   {respuestaIA ? (
                     <div className="rounded-xl border border-indigo-200 bg-white p-4">
                       <p className="text-xs font-semibold uppercase tracking-wide text-indigo-700">
@@ -2096,7 +2111,7 @@ function OTVivaContent() {
                           </button>
                         ) : null}
                         <span className="text-xs text-slate-500">
-                          Voz sintética generada bajo demanda. La respuesta se envía al proveedor de audio; no se reproduce automáticamente.
+                          Voz sintética generada bajo demanda. La respuesta se envía al proveedor de audio. La reproducción automática depende de permisos del navegador.
                           {avanceAudioRespuesta ? <span className="mt-1 block font-medium text-indigo-700">{avanceAudioRespuesta}</span> : null}
                           {textoTramoVoz ? <span className="mt-1 block rounded-lg bg-indigo-50 p-2 text-slate-700">Texto del fragmento: {textoTramoVoz}</span> : null}
                           {vozRespuestaHabilitada && ultimoTramoVoz && !reproduciendoRespuesta && !preparandoAudioRespuesta ? (
