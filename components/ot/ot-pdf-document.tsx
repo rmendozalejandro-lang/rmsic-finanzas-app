@@ -97,6 +97,13 @@ type EquipoTrabajoParticipantePdf = {
   es_principal: boolean | null
 }
 
+type JornadaVivaPdf = {
+  id: string
+  iniciado_at: string
+  finalizado_at: string | null
+  estado: string
+}
+
 export type OTPdfDocumentProps = {
   resumen: ResumenLike
   detalle: OTDetallePdf
@@ -106,6 +113,7 @@ export type OTPdfDocumentProps = {
   tiposServicio: TipoServicioPdf[]
   logoUrl?: string | null
   equipoTrabajoParticipantes?: EquipoTrabajoParticipantePdf[]
+  jornadasViva?: JornadaVivaPdf[]
 }
 
 Font.registerHyphenationCallback((word) => [word])
@@ -291,6 +299,33 @@ logo: {
     borderRadius: 12,
     backgroundColor: COLORS.white,
     overflow: 'hidden',
+  },
+
+  jornadaRow: {
+    flexDirection: 'row',
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.slate200,
+    paddingVertical: 6,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+  },
+  jornadaHead: {
+    backgroundColor: COLORS.slate50,
+  },
+  jornadaCell: {
+    fontSize: 8.2,
+    color: COLORS.slate900,
+  },
+  jornadaCellHead: {
+    fontSize: 8,
+    fontWeight: 700,
+    color: COLORS.primaryDark,
+  },
+  jornadaNota: {
+    fontSize: 7.6,
+    color: COLORS.slate600,
+    marginTop: 7,
+    lineHeight: 1.3,
   },
 
   infoGrid: {
@@ -628,6 +663,30 @@ function formatTime(value: string | null) {
   }).format(date)
 }
 
+function formatSesionDate(value: string | null) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
+  return new Intl.DateTimeFormat('es-CL', {
+    timeZone: 'America/Santiago',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  }).format(date)
+}
+
+function formatSesionTime(value: string | null) {
+  if (!value) return '-'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '-'
+  return new Intl.DateTimeFormat('es-CL', {
+    timeZone: 'America/Santiago',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).format(date)
+}
+
 function labelOrDash(value: string | null | undefined) {
   if (!value || !value.trim()) return '-'
   return value
@@ -898,6 +957,7 @@ export function OTPdfDocument({
   tiposServicio,
   logoUrl,
   equipoTrabajoParticipantes = [],
+  jornadasViva = [],
 }: OTPdfDocumentProps) {
   const tipoActual =
     tiposServicio.find((item) => item.id === detalle.tipo_servicio_id) ?? null
@@ -1050,14 +1110,52 @@ export function OTPdfDocument({
           <View style={styles.sectionPanel}>
             <View style={styles.infoGrid}>
               <InfoCell label="Razón social" value={resumen.cliente_nombre} />
-              <InfoCell label="Fecha visita" value={formatDate(detalle.fecha_programada || detalle.fecha_ot)} />
-              <InfoCell label="Hora inicio" value={formatTime(detalle.hora_inicio)} />
-              <InfoCell label="Hora término" value={formatTime(detalle.hora_termino)} />
+              <InfoCell
+                label={jornadasViva.length > 1 ? 'Periodo de ejecución' : 'Fecha visita'}
+                value={jornadasViva.length > 1
+                  ? `${formatSesionDate(jornadasViva[0].iniciado_at)} al ${formatSesionDate(jornadasViva[jornadasViva.length - 1].iniciado_at)}`
+                  : jornadasViva.length === 1
+                    ? formatSesionDate(jornadasViva[0].iniciado_at)
+                    : formatDate(detalle.fecha_programada || detalle.fecha_ot)}
+              />
+              {jornadasViva.length <= 1 ? (
+                <>
+                  <InfoCell label="Hora inicio" value={jornadasViva[0] ? formatSesionTime(jornadasViva[0].iniciado_at) : formatTime(detalle.hora_inicio)} />
+                  <InfoCell label="Hora término" value={jornadasViva[0] ? formatSesionTime(jornadasViva[0].finalizado_at) : formatTime(detalle.hora_termino)} />
+                </>
+              ) : (
+                <InfoCell label="Jornadas registradas" value={jornadasViva.length} />
+              )}
               <InfoCell label="Técnico ejecutante" value={nombreTecnico} />
               <InfoCell label="Área / sector" value={areaTrabajo} />
             </View>
           </View>
         </View>
+
+        {jornadasViva.length > 1 ? (
+          <View style={styles.section}>
+            <Text style={styles.sectionTitle}>REGISTRO DE JORNADAS Y HORARIOS</Text>
+            <View style={styles.sectionPanel}>
+              <View style={[styles.jornadaRow, styles.jornadaHead]} wrap={false}>
+                <Text style={[styles.jornadaCellHead, { width: '12%' }]}>Nº</Text>
+                <Text style={[styles.jornadaCellHead, { width: '32%' }]}>Fecha</Text>
+                <Text style={[styles.jornadaCellHead, { width: '28%' }]}>Hora inicio</Text>
+                <Text style={[styles.jornadaCellHead, { width: '28%' }]}>Hora término</Text>
+              </View>
+              {jornadasViva.map((jornada, index) => (
+                <View key={jornada.id} style={styles.jornadaRow} wrap={false}>
+                  <Text style={[styles.jornadaCell, { width: '12%' }]}>{index + 1}</Text>
+                  <Text style={[styles.jornadaCell, { width: '32%' }]}>{formatSesionDate(jornada.iniciado_at)}</Text>
+                  <Text style={[styles.jornadaCell, { width: '28%' }]}>{formatSesionTime(jornada.iniciado_at)}</Text>
+                  <Text style={[styles.jornadaCell, { width: '28%' }]}>{formatSesionTime(jornada.finalizado_at)}</Text>
+                </View>
+              ))}
+            </View>
+            <Text style={styles.jornadaNota}>
+              Fechas y horarios de las sesiones registradas en OT Viva (hora de Chile). Este registro respalda las jornadas de intervención; la facturación se rige por las condiciones comerciales acordadas.
+            </Text>
+          </View>
+        ) : null}
 
         {equipoTrabajoTexto ? (
           <View style={styles.section}>
