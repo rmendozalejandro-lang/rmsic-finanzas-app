@@ -687,13 +687,6 @@ function formatSesionTime(value: string | null) {
   }).format(date)
 }
 
-function duracionSesion(inicio: string, termino: string | null) {
-  if (!termino) return '-'
-  const minutos = Math.round((new Date(termino).getTime() - new Date(inicio).getTime()) / 60000)
-  if (!Number.isFinite(minutos) || minutos < 0) return '-'
-  return `${Math.floor(minutos / 60)} h ${String(minutos % 60).padStart(2, '0')} min`
-}
-
 function labelOrDash(value: string | null | undefined) {
   if (!value || !value.trim()) return '-'
   return value
@@ -1144,24 +1137,22 @@ export function OTPdfDocument({
             <Text style={styles.sectionTitle}>REGISTRO DE JORNADAS Y HORARIOS</Text>
             <View style={styles.sectionPanel}>
               <View style={[styles.jornadaRow, styles.jornadaHead]} wrap={false}>
-                <Text style={[styles.jornadaCellHead, { width: '11%' }]}>Nº</Text>
-                <Text style={[styles.jornadaCellHead, { width: '26%' }]}>Fecha</Text>
-                <Text style={[styles.jornadaCellHead, { width: '18%' }]}>Inicio</Text>
-                <Text style={[styles.jornadaCellHead, { width: '18%' }]}>Término</Text>
-                <Text style={[styles.jornadaCellHead, { width: '27%' }]}>Duración</Text>
+                <Text style={[styles.jornadaCellHead, { width: '12%' }]}>Nº</Text>
+                <Text style={[styles.jornadaCellHead, { width: '32%' }]}>Fecha</Text>
+                <Text style={[styles.jornadaCellHead, { width: '28%' }]}>Hora inicio</Text>
+                <Text style={[styles.jornadaCellHead, { width: '28%' }]}>Hora término</Text>
               </View>
               {jornadasViva.map((jornada, index) => (
                 <View key={jornada.id} style={styles.jornadaRow} wrap={false}>
-                  <Text style={[styles.jornadaCell, { width: '11%' }]}>{index + 1}</Text>
-                  <Text style={[styles.jornadaCell, { width: '26%' }]}>{formatSesionDate(jornada.iniciado_at)}</Text>
-                  <Text style={[styles.jornadaCell, { width: '18%' }]}>{formatSesionTime(jornada.iniciado_at)}</Text>
-                  <Text style={[styles.jornadaCell, { width: '18%' }]}>{formatSesionTime(jornada.finalizado_at)}</Text>
-                  <Text style={[styles.jornadaCell, { width: '27%' }]}>{duracionSesion(jornada.iniciado_at, jornada.finalizado_at)}</Text>
+                  <Text style={[styles.jornadaCell, { width: '12%' }]}>{index + 1}</Text>
+                  <Text style={[styles.jornadaCell, { width: '32%' }]}>{formatSesionDate(jornada.iniciado_at)}</Text>
+                  <Text style={[styles.jornadaCell, { width: '28%' }]}>{formatSesionTime(jornada.iniciado_at)}</Text>
+                  <Text style={[styles.jornadaCell, { width: '28%' }]}>{formatSesionTime(jornada.finalizado_at)}</Text>
                 </View>
               ))}
             </View>
             <Text style={styles.jornadaNota}>
-              Horarios registrados en OT Viva (hora de Chile). La duración corresponde al intervalo entre inicio y término de cada sesión; no descuenta colación ni pausas. Las jornadas y horas facturables se determinan según las condiciones comerciales acordadas.
+              Fechas y horarios de las sesiones registradas en OT Viva (hora de Chile). Este registro respalda las jornadas de intervención; la facturación se rige por las condiciones comerciales acordadas.
             </Text>
           </View>
         ) : null}
