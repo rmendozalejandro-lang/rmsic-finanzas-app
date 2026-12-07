@@ -581,6 +581,22 @@ function OTVivaContent() {
     return () => document.removeEventListener('visibilitychange', onVisibility)
   })
 
+  // Acuse de recibo local: nunca anunciar un guardado antes de confirmarlo.
+  // iOS puede bloquear la sintesis sin una activacion previa del usuario;
+  // el mensaje visual sigue siendo la fuente de respaldo.
+  function anunciarEstadoEvento(mensaje: string) {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return
+    try {
+      window.speechSynthesis.cancel()
+      const aviso = new SpeechSynthesisUtterance(mensaje)
+      aviso.lang = 'es-CL'
+      aviso.rate = 1
+      window.speechSynthesis.speak(aviso)
+    } catch {
+      // El acuse visual permanece visible aunque el navegador bloquee el audio.
+    }
+  }
+
   function detenerRespuestaHablada() {
     audioAbortRef.current?.abort()
     audioAbortRef.current = null
@@ -1001,7 +1017,15 @@ function OTVivaContent() {
             await crearEvento(consolidado)
           }
         } else {
-          setSuccess('Voz transcrita y borrador local actualizado. Puedes continuar el relato.')
+          // Si se dictó una orden de registro que ASR no interpretó,
+          // nunca insinuar que el evento quedó guardado.
+          const ordenNoReconocida = /\\b(?:tralixia|tralicia|aclicia)\\b[\\s,.:;!-]*(?:registra|registrar|guarda|guardar)\\b/iu.test(texto)
+          if (ordenNoReconocida && !parsed.register && !desdePendiente) {
+            setError('No reconocí la orden de registro. El relato sigue como borrador; repite la instrucción o usa Guardar.')
+            anunciarEstadoEvento('No entendí la orden de registro. El relato no está guardado como evento.')
+          } else {
+            setSuccess('Voz transcrita y borrador local actualizado. Puedes continuar el relato.')
+          }
         }
       } else {
         setPreguntaIA((actual) => [actual.trim(), texto].filter(Boolean).join(' '))
@@ -1485,9 +1509,11 @@ function OTVivaContent() {
       setBorradorVivaRecuperado(false)
       setEventoSeleccionado(inserted.id)
       setSuccess('Evento registrado en la sesión.')
+      anunciarEstadoEvento('Evento registrado correctamente.')
       await loadAll()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'No se pudo guardar el evento.')
+      anunciarEstadoEvento('No se pudo guardar el evento. Revisa el borrador.')
     } finally {
       setBusy(false)
     }
