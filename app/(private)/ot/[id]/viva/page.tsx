@@ -12,6 +12,18 @@ import { findCachedOTDetail } from '../../../../../lib/offline/ot'
 import { readOTEventDraft, saveOTEventDraft, clearOTEventDraft, type OTEventDraftType } from '../../../../../lib/offline/ot-event-draft'
 import { parseVivaVoiceEventCommand } from '../../../../../lib/ot/viva-voice-command'
 
+type ReconocimientoInterrupcion = {
+  lang: string
+  continuous: boolean
+  interimResults: boolean
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null
+  onerror: ((event: { error: string }) => void) | null
+  onend: (() => void) | null
+  start: () => void
+  stop: () => void
+  abort: () => void
+}
+
 type OtRow = {
   id: string
   empresa_id: string
@@ -188,6 +200,9 @@ function OTVivaContent() {
   const [asistenteIAHabilitado, setAsistenteIAHabilitado] = useState(false)
   const [vozRespuestaHabilitada, setVozRespuestaHabilitada] = useState(false)
   const [respuestaAutomaticaVoz, setRespuestaAutomaticaVoz] = useState(false)
+  const [interrupcionPorVoz, setInterrupcionPorVoz] = useState(false)
+  const [estadoInterrupcionVoz, setEstadoInterrupcionVoz] = useState('')
+  const reconocimientoInterrupcionRef = useRef<ReconocimientoInterrupcion | null>(null)
   const [preguntaIA, setPreguntaIA] = useState('')
   const [respuestaIA, setRespuestaIA] = useState('')
   const [reproduciendoRespuesta, setReproduciendoRespuesta] = useState(false)
@@ -611,6 +626,70 @@ function OTVivaContent() {
     setPreparandoAudioRespuesta(false)
     setReproduciendoRespuesta(false)
   }
+
+  // Escucha SOLO el comando para detener la lectura durante su reproducción.
+  // No registra eventos ni añade transcripciones de fondo.
+  useEffect(() => {
+    if (!interrupcionPorVoz || !reproduciendoRespuesta || grabandoVoz || document.visibilityState !== 'visible') {
+      reconocimientoInterrupcionRef.current?.abort()
+      reconocimientoInterrupcionRef.current = null
+      return
+    }
+    type VentanaReconocimiento = Window & {
+      SpeechRecognition?: new () => ReconocimientoInterrupcion
+      webkitSpeechRecognition?: new () => ReconocimientoInterrupcion
+    }
+    const navegador = window as VentanaReconocimiento
+    const Constructor = navegador.SpeechRecognition || navegador.webkitSpeechRecognition
+    if (!Constructor) {
+      setEstadoInterrupcionVoz('Este navegador no admite interrupción por voz. Usa Detener voz.')
+      return
+    }
+    const reconocimiento = new Constructor()
+    reconocimientoInterrupcionRef.current = reconocimiento
+    reconocimiento.lang = 'es-CL'
+    reconocimiento.continuous = true
+    reconocimiento.interimResults = true
+    let activo = true
+    let errorBloqueante = false
+    reconocimiento.onresult = (event) => {
+      for (let indice = 0; indice < event.results.length; indice++) {
+        const frase = String(event.results[indice]?.[0]?.transcript || '').toLowerCase()
+          .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[.,!?;:]/g, ' ').trim()
+        if (/\b(?:tralixia|tralicia|aclicia)\s+(?:detente|para|alto|silencio|detener|deten)\b/.test(frase)) {
+          activo = false
+          reconocimiento.abort()
+          detenerRespuestaHablada()
+          setEstadoInterrupcionVoz('Respuesta detenida por orden de voz. Puedes formular otra consulta.')
+          break
+        }
+      }
+    }
+    reconocimiento.onerror = (event) => {
+      if (event.error === 'no-speech' || event.error === 'aborted') return
+      errorBloqueante = true
+      setEstadoInterrupcionVoz('No se pudo escuchar la orden de interrupción (' + event.error + '). Usa Detener voz.')
+    }
+    reconocimiento.onend = () => {
+      if (!activo || errorBloqueante) return
+      // Algunos navegadores interrumpen la sesión de reconocimiento.
+      try { reconocimiento.start() } catch {
+        setEstadoInterrupcionVoz('La escucha de interrupción terminó. Usa Detener voz.')
+      }
+    }
+    try {
+      reconocimiento.start()
+      setEstadoInterrupcionVoz('Escuchando «Tralixia, detente» durante la respuesta.')
+    } catch {
+      setEstadoInterrupcionVoz('No se pudo activar el micrófono para interrumpir. Usa Detener voz.')
+    }
+    return () => {
+      activo = false
+      reconocimiento.onend = null
+      reconocimiento.abort()
+      if (reconocimientoInterrupcionRef.current === reconocimiento) reconocimientoInterrupcionRef.current = null
+    }
+  }, [interrupcionPorVoz, reproduciendoRespuesta, grabandoVoz])
 
   // Cada párrafo es una unidad independiente; las advertencias finales no
   // quedan fusionadas con la explicación anterior. Segmentos breves limitan
@@ -2081,6 +2160,17 @@ function OTVivaContent() {
                       <input type="checkbox" checked={respuestaAutomaticaVoz} onChange={(e) => setRespuestaAutomaticaVoz(e.target.checked)} />
                       Escuchar automáticamente las respuestas del asistente (piloto manos libres)
                     </label>
+                  ) : null}
+
+                  {vozRespuestaHabilitada ? (
+                    <div className="mt-2 text-sm text-slate-700">
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={interrupcionPorVoz} onChange={(e) => { setInterrupcionPorVoz(e.target.checked); setEstadoInterrupcionVoz('') }} />
+                        Piloto: interrumpir por voz diciendo «Tralixia, detente»
+                      </label>
+                      <p className="text-xs text-slate-500">Mientras se reproduce audio se activa el micrófono y el reconocimiento del navegador; requiere permiso. Puede no funcionar en Safari/iPhone o con ruido industrial. No registra eventos.</p>
+                      {estadoInterrupcionVoz ? <p className="text-xs text-indigo-700" role="status">{estadoInterrupcionVoz}</p> : null}
+                    </div>
                   ) : null}
 
                   {respuestaIA ? (
