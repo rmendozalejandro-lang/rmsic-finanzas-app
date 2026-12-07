@@ -1019,7 +1019,7 @@ function OTVivaContent() {
         } else {
           // Si se dictó una orden de registro que ASR no interpretó,
           // nunca insinuar que el evento quedó guardado.
-          const ordenNoReconocida = /\\b(?:tralixia|tralicia|aclicia)\\b[\\s,.:;!-]*(?:registra|registrar|guarda|guardar)\\b/iu.test(texto)
+          const ordenNoReconocida = /(?:^|[.!?;,]\s*|\s+)(?:tralixia|tralicia|aclicia)\s*[,.:;!-]?\s*(?:registra|registrar|guarda|guardar)\b/iu.test(texto)
           if (ordenNoReconocida && !parsed.register && !desdePendiente) {
             setError('No reconocí la orden de registro. El relato sigue como borrador; repite la instrucción o usa Guardar.')
             anunciarEstadoEvento('No entendí la orden de registro. El relato no está guardado como evento.')
