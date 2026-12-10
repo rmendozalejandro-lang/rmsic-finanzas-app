@@ -58,6 +58,7 @@ type EvidenciaRow = {
   descripcion: string | null
   capturado_at: string
   signedUrl?: string | null
+  signedUrlError?: string | null
 }
 
 type RelacionEvidenciaRow = {
@@ -173,6 +174,8 @@ function OTVivaContent() {
   const [sesiones, setSesiones] = useState<SesionRow[]>([])
   const [eventos, setEventos] = useState<EventoRow[]>([])
   const [evidencias, setEvidencias] = useState<EvidenciaRow[]>([])
+  const [evidenciaAbriendo, setEvidenciaAbriendo] = useState<string | null>(null)
+  const [errorEvidencia, setErrorEvidencia] = useState<Record<string, string>>({})
   const [relaciones, setRelaciones] = useState<RelacionEvidenciaRow[]>([])
   const [relacionesEventos, setRelacionesEventos] = useState<RelacionEventoRow[]>([])
   const [decisiones, setDecisiones] = useState<DecisionRow[]>([])
@@ -388,10 +391,10 @@ function OTVivaContent() {
       const withUrls = await Promise.all(
         loadedEvidencias.map(async (item) => {
           if (!item.storage_bucket || !item.storage_path) return item
-          const { data } = await supabase.storage
+          const { data, error: urlError } = await supabase.storage
             .from(item.storage_bucket)
             .createSignedUrl(item.storage_path, 60 * 60)
-          return { ...item, signedUrl: data?.signedUrl || null }
+          return { ...item, signedUrl: data?.signedUrl || null, signedUrlError: urlError?.message || null }
         })
       )
       setEvidencias(withUrls)
@@ -412,6 +415,35 @@ function OTVivaContent() {
       setLoading(false)
     }
   }, [otId, eventoSeleccionado])
+
+  async function descargarEvidencia(ev: EvidenciaRow) {
+    if (!ev.storage_bucket || !ev.storage_path) {
+      setErrorEvidencia((current) => ({ ...current, [ev.id]: 'La evidencia no tiene una ruta de archivo registrada.' }))
+      return
+    }
+    setEvidenciaAbriendo(ev.id)
+    setErrorEvidencia((current) => ({ ...current, [ev.id]: '' }))
+    try {
+      // Descargar con la sesión autenticada del usuario, sin publicar el bucket
+      // ni alterar la evidencia original. Funciona también para OT cerradas.
+      const { data, error: downloadError } = await supabase.storage
+        .from(ev.storage_bucket)
+        .download(ev.storage_path)
+      if (downloadError || !data) throw new Error(downloadError?.message || 'No se obtuvo el archivo.')
+      const objectUrl = URL.createObjectURL(data)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = ev.archivo_nombre || `evidencia-${ev.id}.jpg`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+    } catch (err) {
+      setErrorEvidencia((current) => ({ ...current, [ev.id]: `No se pudo descargar la evidencia: ${err instanceof Error ? err.message : 'error desconocido'}. Revisa los permisos de acceso a este caso.` }))
+    } finally {
+      setEvidenciaAbriendo(null)
+    }
+  }
 
   useEffect(() => {
     void loadAll()
@@ -1540,10 +1572,20 @@ function OTVivaContent() {
                         <p className="mt-2 text-sm font-medium text-slate-900">{ev.archivo_nombre || 'Evidencia'}</p>
                         {ev.descripcion ? <p className="mt-1 text-sm text-slate-600">{ev.descripcion}</p> : null}
                         {rels.length ? <p className="mt-1 text-xs text-slate-500">Vínculo: {rels.map((rel) => rel.tipo_uso).join(', ')}</p> : null}
-                        {ev.signedUrl ? (
-                          <a href={ev.signedUrl} target="_blank" rel="noreferrer" className="mt-2 inline-flex text-sm font-semibold text-cyan-700 hover:underline">
-                            Ver evidencia
-                          </a>
+                        <div className="mt-2 flex flex-wrap items-center gap-4">
+                          {ev.signedUrl ? (
+                            <a href={ev.signedUrl} target="_blank" rel="noopener noreferrer" className="inline-flex text-sm font-semibold text-cyan-700 hover:underline">
+                              Ver evidencia
+                            </a>
+                          ) : null}
+                          <button type="button" disabled={evidenciaAbriendo === ev.id} onClick={() => void descargarEvidencia(ev)} className="text-sm font-semibold text-cyan-700 underline disabled:opacity-50">
+                            {evidenciaAbriendo === ev.id ? 'Descargando...' : 'Descargar original'}
+                          </button>
+                        </div>
+                        {errorEvidencia[ev.id] ? (
+                          <p role="alert" className="mt-2 text-sm text-red-700">{errorEvidencia[ev.id]}</p>
+                        ) : ev.signedUrlError ? (
+                          <p role="alert" className="mt-2 text-sm text-amber-800">No se pudo generar el enlace de vista previa: {ev.signedUrlError}. Prueba «Descargar original».</p>
                         ) : null}
                       </div>
                     )
