@@ -1,0 +1,31 @@
+# Tralixia Bridge — piloto iPhone y Ray-Ban Meta
+
+**Estado:** módulo Swift probado como lógica aislada. No es aún una aplicación iOS ni una integración física con los lentes.
+
+## Alcance de esta primera entrega
+
+- Interpreta transcripciones en español que comiencen por `Tralixia` o `Hey Tralixia`.
+- `detente` -> detener reproducción.
+- `consulta <pregunta>` -> crear intención de consulta a OT Viva.
+- `registra <descripción>` -> crear **borrador**, nunca guardar sin confirmación humana.
+- Rechaza órdenes incompletas o frases que no empiezan por la invocación.
+
+## Prueba local
+
+```bash
+cd mobile/TralixiaBridge
+swift test
+```
+
+## Integración pendiente con hardware y OT Viva
+
+1. Crear una app iOS en Xcode compatible que consuma este paquete.
+2. Incorporar la versión oficial de Meta Wearables Device Access Toolkit, validar la disponibilidad para modelo/país y autorización del usuario, y comprobar cuál es la ruta de audio permitida. No suponer que el SDK ofrece acceso libre al micrófono, captura permanente o reproducción automática.
+3. Adaptar entrada de voz/transcripciones a `BridgeVoiceCommandParser`; conectar respuestas TTS a una sesión de audio nativa respetando Bluetooth, llamadas y permisos de iOS.
+4. Autenticar con Supabase mediante una sesión del usuario; nunca insertar service_role en el dispositivo.
+5. Consultar OT Viva con endpoints autorizados existentes. Los borradores de eventos necesitan revisión y confirmación explícita antes de crear registros.
+6. Probar en terreno con una OT de prueba, registrando fallos de conectividad y tiempos de respuesta. No habilitar cambios sobre OT reales durante estas pruebas.
+
+## Seguridad y trazabilidad
+
+Este paquete no tiene acceso a la base de datos, no realiza acciones sobre máquinas y no altera OT existentes. Su salida es una intención local que la aplicación debe procesar según permisos y autorizaciones.
