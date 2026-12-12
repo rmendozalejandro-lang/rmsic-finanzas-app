@@ -1,6 +1,6 @@
 # Tralixia Bridge — piloto iPhone y Ray-Ban Meta
 
-**Estado:** módulo Swift probado como lógica aislada. No es aún una aplicación iOS ni una integración física con los lentes.
+**Estado:** paquete Swift de comandos y cliente HTTP de OT Viva. Código guardado en GitHub; pruebas locales y compilación en un Mac compatible pendientes. Aún no es una aplicación iOS ni una integración física con los lentes.
 
 ## Alcance de esta primera entrega
 
@@ -16,6 +16,13 @@
 cd mobile/TralixiaBridge
 swift test
 ```
+
+## Conexión con OT Viva preparada
+
+- `BridgeAssistantClient.ask(orderID:question:accessToken:)` consume `POST /api/ot/:id/viva/asistente`. **El servidor registra una respuesta IA en OT Viva para trazabilidad**: no es una operación totalmente de solo lectura.
+- `BridgeAssistantClient.speech(orderID:text:accessToken:)` consume `POST /api/ot/:id/viva/voz-respuesta` y obtiene datos de audio; la reproducción todavía necesita la app iOS.
+- Ambos endpoints usan el token de sesión del usuario, HTTPS y los permisos ya existentes. No se guarda la clave de servicio en el dispositivo.
+- Los comandos `registra` solo crean borradores locales, nunca eventos reales sin revisión y confirmación.
 
 ## Integración pendiente con hardware y OT Viva
 
