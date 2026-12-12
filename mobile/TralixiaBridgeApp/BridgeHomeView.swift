@@ -18,6 +18,7 @@ struct BridgeHomeView: View {
     @State private var bluetoothOutput = false
 
     @State private var continuous = true
+    @AppStorage("bridgePauseMs") private var pauseMs = 3500
     @StateObject private var voice = BridgeVoiceLab()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -64,12 +65,25 @@ struct BridgeHomeView: View {
                     Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
                         .font(.footnote)
                     Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
+                    Picker("Ritmo de conversación", selection: $pauseMs) {
+                        Text("Rápido (1,8 s)").tag(1800)
+                        Text("Natural (3,5 s)").tag(3500)
+                        Text("Paciente (6 s)").tag(6000)
+                    }.disabled(voice.busy)
+                    LabeledContent("Modo", value: voice.dictating ? "Observación técnica" : "Conversación")
+                    if !voice.lastObservation.isEmpty {
+                        Text("Última observación local: " + voice.lastObservation)
+                    }
                     Button("Iniciar escucha") {
                         speech.stopSpeaking(at: .immediate)
-                        voice.start(continuous: continuous)
+                        voice.start(continuous: continuous, pauseMs: pauseMs)
                     }
                     .disabled(voice.busy)
-                    Button("Detener y responder") {
+                    Button("Iniciar observación técnica") {
+                        speech.stopSpeaking(at: .immediate)
+                        voice.start(continuous: continuous, pauseMs: pauseMs, dictation: true)
+                    }.disabled(voice.busy)
+                    Button(voice.dictating ? "Finalizar observación" : "Detener y responder") {
                         voice.finish()
                     }
                     .disabled(!voice.listening)
@@ -148,6 +162,10 @@ final class BridgeVoiceLab: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var listening = false
 
+    @Published private(set) var dictating = false
+    @Published private(set) var lastObservation = ""
+    private var observationParts: [String] = []
+    private var pauseMs = 3500
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-CL"))
     private let speaker = AVSpeechSynthesizer()
@@ -163,10 +181,13 @@ final class BridgeVoiceLab: ObservableObject {
     private var continuous = false
     private var conversationDeadline = Date.distantPast
 
-    func start(continuous: Bool = false) {
+    func start(continuous: Bool = false, pauseMs: Int = 3500, dictation: Bool = false) {
         guard !busy else { return }
         self.continuous = continuous
-        conversationDeadline = Date().addingTimeInterval(120)
+        self.pauseMs = min(6000, max(1800, pauseMs))
+        dictating = dictation
+        observationParts = []
+        conversationDeadline = Date().addingTimeInterval(dictation ? 300 : 120)
         stopReply()
         busy = true
         transcript = ""
@@ -222,7 +243,7 @@ final class BridgeVoiceLab: ObservableObject {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
-        req.contextualStrings = ["Tralixia", "RMSIC", "OT Viva", "Mespack", "Finalizar conversación"]
+        req.contextualStrings = ["Tralixia", "RMSIC", "OT Viva", "Mespack", "Finalizar conversación", "Iniciar observación técnica", "Finalizar observación"]
         request = req
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
@@ -237,7 +258,7 @@ final class BridgeVoiceLab: ObservableObject {
         engine.prepare()
         try engine.start()
         listening = true
-        status = "Escuchando por Bluetooth"
+        status = dictating ? "Dictando observación. Di finalizar observación" : "Escuchando por Bluetooth"
         recognition = recognizer.recognitionTask(with: req) { @Sendable [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let final = result?.isFinal ?? false
@@ -248,14 +269,29 @@ final class BridgeVoiceLab: ObservableObject {
                     self.transcript = text
                     self.scheduleEndpoint(token: token)
                 }
-                if final { self.finish() }
-                else if failed { self.fail("Reconocimiento interrumpido") }
+                if self.dictating {
+                    let normalized = self.normalized(self.transcript)
+                    if normalized.hasSuffix("finalizar observacion") || normalized.hasSuffix("terminar observacion") {
+                        self.finish()
+                    } else if final {
+                        self.rotateDictation()
+                    } else if failed {
+                        self.preserveObservation()
+                        self.fail("Dictado interrumpido: texto parcial conservado")
+                    }
+                } else if final {
+                    self.finish()
+                } else if failed {
+                    self.fail("Reconocimiento interrumpido")
+                }
             }
         }
         timer = Task { [weak self] in
-            do { try await Task.sleep(for: .seconds(15)) } catch { return }
-            guard let self, self.generation == token else { return }
-            self.finish()
+            guard let self else { return }
+            do { try await Task.sleep(for: .seconds(self.dictating ? 45 : 30)) } catch { return }
+            guard self.generation == token else { return }
+            if self.dictating && Date() < self.conversationDeadline { self.rotateDictation() }
+            else { self.finish() }
         }
         routeMonitor = Task { [weak self] in
             while !Task.isCancelled {
@@ -273,18 +309,60 @@ final class BridgeVoiceLab: ObservableObject {
     // Use the latest partial text; the hard capture limit remains a fallback.
     private func scheduleEndpoint(token: UUID) {
         endpointTimer?.cancel()
-        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !dictating, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         endpointTimer = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1800)) } catch { return }
-            guard let self, self.generation == token, self.listening else { return }
+            guard let self else { return }
+            do { try await Task.sleep(for: .milliseconds(self.pauseMs)) } catch { return }
+            guard self.generation == token, self.listening else { return }
             self.finish()
         }
     }
 
+    private func normalized(_ text: String) -> String {
+        text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+
+    private func preserveObservation() {
+        let part = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !part.isEmpty { observationParts.append(part) }
+        lastObservation = observationParts.joined(separator: " ")
+        transcript = ""
+    }
+
+    private func rotateDictation() {
+        preserveObservation()
+        cleanup()
+        guard Date() < conversationDeadline else {
+            dictating = false
+            status = "Límite de dictado alcanzado. Texto local conservado"
+            return
+        }
+        busy = true
+        do { try begin(token: generation) } catch { fail(error.localizedDescription) }
+    }
+
     func finish() {
         guard listening else { return }
-        let text = transcript.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
+        let text = normalized(transcript)
+        let wasDictating = dictating
+        if wasDictating { preserveObservation() }
         cleanup()
+        if wasDictating {
+            dictating = false
+            continuous = true
+            conversationDeadline = Date().addingTimeInterval(120)
+            speakReply("Observación recibida. Texto conservado en esta prueba local.")
+            return
+        }
+        if text.contains("iniciar observacion") || text.contains("iniciar dictado") {
+            dictating = true
+            observationParts = []
+            continuous = true
+            conversationDeadline = Date().addingTimeInterval(300)
+            speakReply("Adelante, te escucho. Di finalizar observación cuando termines.")
+            return
+        }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             continuous = false
             status = "Conversación finalizada: sin voz reconocida"
@@ -292,10 +370,14 @@ final class BridgeVoiceLab: ObservableObject {
         }
         let end = text.contains("finalizar conversacion") || text.contains("terminar conversacion") || text.contains("detener conversacion")
         if end { continuous = false }
-        status = "Respondiendo"
-        reply = end ? "Conversación finalizada." : text.contains("escuchas") || text.contains("disponible")
+        speakReply(end ? "Conversación finalizada." : text.contains("escuchas") || text.contains("disponible")
             ? "Sí, te escucho. Tralixia está disponible para la prueba."
-            : "Recibí tu instrucción. Esta es una prueba de voz, sin operaciones reales."
+            : "Recibí tu instrucción. Esta es una prueba de voz, sin operaciones reales.")
+    }
+
+    private func speakReply(_ message: String) {
+        status = "Respondiendo"
+        reply = message
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .spokenAudio)
@@ -345,6 +427,8 @@ final class BridgeVoiceLab: ObservableObject {
     func cancel() {
         guard busy else { return }
         continuous = false
+        if dictating && listening { preserveObservation() }
+        dictating = false
         speaker.stopSpeaking(at: .immediate)
         cleanup()
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -352,6 +436,8 @@ final class BridgeVoiceLab: ObservableObject {
     }
 
     private func fail(_ message: String) {
+        if dictating && listening { preserveObservation() }
+        dictating = false
         cleanup()
         status = message
     }
