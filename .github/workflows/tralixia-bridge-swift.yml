@@ -52,6 +52,25 @@ jobs:
         run: |
           set -o pipefail
           xcodebuild -project TralixiaBridge.xcodeproj -scheme TralixiaBridge -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/tralixia-ios" CODE_SIGNING_ALLOWED=NO build | tee "$RUNNER_TEMP/tralixia-ios-build.log"
+
+      - name: Package unsigned iOS app for local signing
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/tralixia-ios/Build/Products/Debug-iphoneos/TralixiaBridge.app"
+          test -d "$APP"
+          mkdir -p "$RUNNER_TEMP/tralixia-package/Payload"
+          ditto "$APP" "$RUNNER_TEMP/tralixia-package/Payload/TralixiaBridge.app"
+          cd "$RUNNER_TEMP/tralixia-package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/TralixiaBridge-unsigned.ipa" Payload
+          /usr/bin/unzip -t "$RUNNER_TEMP/TralixiaBridge-unsigned.ipa"
+      - name: Upload unsigned IPA (not installable until signed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: TralixiaBridge-unsigned
+          path: ${{ runner.temp }}/TralixiaBridge-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Save compilation log
         if: always()
         uses: actions/upload-artifact@v4
