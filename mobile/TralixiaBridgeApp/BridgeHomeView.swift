@@ -8,6 +8,8 @@ struct BridgeHomeView: View {
     @State private var registrationStatus = "Pendiente de comprobar"
     @State private var detail = "Registra esta aplicación con Meta AI cuando esté instalada en el iPhone."
     @State private var registering = false
+    @State private var registrationReady = false
+    @State private var deviceCount = 0
     @State private var speech = AVSpeechSynthesizer()
     @State private var observingRegistration = false
 
@@ -16,13 +18,14 @@ struct BridgeHomeView: View {
             Form {
                 Section("Conexión Meta Wearables") {
                     LabeledContent("Estado", value: registrationStatus)
+                    LabeledContent("Lentes detectados por SDK", value: "\(deviceCount)")
                     Text(detail)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     Button(registering ? "Abriendo Meta AI..." : "Conectar aplicación con Meta AI") {
                         Task { await register() }
                     }
-                    .disabled(registering)
+                    .disabled(registering || !registrationReady)
                 }
                 Section("Comprobación de audio") {
                     Text("Esta prueba usa la voz local del iPhone; no consulta OT Viva ni activa el micrófono de los lentes.")
@@ -39,7 +42,7 @@ struct BridgeHomeView: View {
                 }
                 Section("Estado del piloto") {
                     Label("Cuenta Meta y modo desarrollador: configurados por el técnico", systemImage: "checkmark.shield")
-                    Label("Registro de esta aplicación: pendiente", systemImage: "iphone")
+                    Label("Registro de esta aplicación: consultar estado arriba", systemImage: "iphone")
                     Label("Consultas y evidencias reales: no habilitadas aquí", systemImage: "lock.shield")
                 }
             }
@@ -47,8 +50,20 @@ struct BridgeHomeView: View {
             .task {
                 guard !observingRegistration else { return }
                 observingRegistration = true
+                let initial = Wearables.shared.registrationState
+                registrationStatus = String(describing: initial)
+                registrationReady = initial == .available
                 for await state in Wearables.shared.registrationStateStream() {
                     registrationStatus = String(describing: state)
+                    registrationReady = state == .available
+                    if state == .registered {
+                        detail = "Aplicación autorizada por Meta AI. El conteo indica dispositivos visibles para el SDK, no confirma micrófono ni audio."
+                    }
+                }
+            }
+            .task {
+                for await ids in Wearables.shared.devicesStream() {
+                    deviceCount = ids.count
                 }
             }
         }
