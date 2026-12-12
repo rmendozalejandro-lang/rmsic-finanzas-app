@@ -24,6 +24,16 @@ swift test
 - Ambos endpoints usan el token de sesión del usuario, HTTPS y los permisos ya existentes. No se guarda la clave de servicio en el dispositivo.
 - Los comandos `registra` solo crean borradores locales, nunca eventos reales sin revisión y confirmación.
 
+## Reproducción nativa de audio iOS
+
+`BridgeSpeechPlayer` incorpora un primer reproductor basado en `AVAudioSession` y `AVAudioPlayer`:
+- Puede reproducir la respuesta de audio descargada por `BridgeAssistantClient.speech`.
+- Permite detener la reproducción; una llamada telefónica la interrumpe sin reiniciarla automáticamente.
+- Si se desconecta la salida Bluetooth utilizada, detiene la reproducción para no trasladar inesperadamente el audio al altavoz del teléfono.
+- Expone la ruta de salida reportada por iOS para pruebas con Ray-Ban Meta.
+- Este reproductor **no se ha compilado ni probado aún en un iPhone**; no conecta el SDK de Meta, ni controla el micrófono de los lentes.
+- No reemplaza los requisitos de protección auditiva ni autoriza usar audio de los lentes junto a maquinaria con niveles de ruido peligrosos.
+
 ## Integración pendiente con hardware y OT Viva
 
 1. Crear una app iOS en Xcode compatible que consuma este paquete.
