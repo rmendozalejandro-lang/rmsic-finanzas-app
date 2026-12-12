@@ -157,6 +157,7 @@ final class BridgeVoiceLab: ObservableObject {
     private var sessionConfigured = false
     private var generation = UUID()
     private var timer: Task<Void, Never>?
+    private var endpointTimer: Task<Void, Never>?
     private var routeMonitor: Task<Void, Never>?
     private var replyMonitor: Task<Void, Never>?
     private var continuous = false
@@ -243,7 +244,10 @@ final class BridgeVoiceLab: ObservableObject {
             let failed = error != nil
             Task { @MainActor [weak self] in
                 guard let self, self.generation == token else { return }
-                if let text { self.transcript = text }
+                if let text, text != self.transcript {
+                    self.transcript = text
+                    self.scheduleEndpoint(token: token)
+                }
                 if final { self.finish() }
                 else if failed { self.fail("Reconocimiento interrumpido") }
             }
@@ -262,6 +266,18 @@ final class BridgeVoiceLab: ObservableObject {
                     return
                 }
             }
+        }
+    }
+
+    // A stable partial result is a provisional endpoint, not proof of silence.
+    // Use the latest partial text; the hard capture limit remains a fallback.
+    private func scheduleEndpoint(token: UUID) {
+        endpointTimer?.cancel()
+        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        endpointTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1800)) } catch { return }
+            guard let self, self.generation == token, self.listening else { return }
+            self.finish()
         }
     }
 
@@ -346,6 +362,8 @@ final class BridgeVoiceLab: ObservableObject {
         replyMonitor = nil
         timer?.cancel()
         timer = nil
+        endpointTimer?.cancel()
+        endpointTimer = nil
         routeMonitor?.cancel()
         routeMonitor = nil
         engine.stop()
