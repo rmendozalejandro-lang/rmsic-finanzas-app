@@ -60,6 +60,8 @@
         <string>bluetooth-central</string>
         <string>bluetooth-peripheral</string>
     </array>
+    <key>NSFaceIDUsageDescription</key>
+    <string>Tralixia Bridge verifica tu identidad antes de habilitar la asistencia por voz.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Tralixia Bridge usa el micrófono Bluetooth solo durante una prueba de voz iniciada por ti.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
