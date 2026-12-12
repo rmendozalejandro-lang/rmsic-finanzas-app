@@ -16,28 +16,29 @@ public final class BridgeSpeechPlayer: NSObject, AVAudioPlayerDelegate {
 
     public private(set) var state: State = .idle
     private var player: AVAudioPlayer?
-    private var interruptionObserver: NSObjectProtocol?
-    private var routeObserver: NSObjectProtocol?
+    private let observers = ObserverTokens()
     public var onStateChange: ((State) -> Void)?
 
     public override init() {
         super.init()
-        interruptionObserver = NotificationCenter.default.addObserver(
+        observers.interruption = NotificationCenter.default.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
         ) { [weak self] notification in
-            Task { @MainActor [weak self] in
-                self?.handleInterruption(notification)
+            guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt else { return }
+            MainActor.assumeIsolated {
+                self?.handleInterruption(rawType)
             }
         }
-        routeObserver = NotificationCenter.default.addObserver(
+        observers.route = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
         ) { [weak self] notification in
-            Task { @MainActor [weak self] in
-                self?.handleRouteChange(notification)
+            guard let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt else { return }
+            MainActor.assumeIsolated {
+                self?.handleRouteChange(rawReason)
             }
         }
     }
@@ -77,9 +78,8 @@ public final class BridgeSpeechPlayer: NSObject, AVAudioPlayerDelegate {
             .joined(separator: ", ")
     }
 
-    private func handleInterruption(_ notification: Notification) {
-        guard let rawType = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-              let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
+    private func handleInterruption(_ rawType: UInt) {
+        guard let type = AVAudioSession.InterruptionType(rawValue: rawType) else { return }
         if type == .began {
             player?.pause()
             update(.interrupted)
@@ -88,9 +88,8 @@ public final class BridgeSpeechPlayer: NSObject, AVAudioPlayerDelegate {
         // Reanudar requiere una acción nueva del técnico.
     }
 
-    private func handleRouteChange(_ notification: Notification) {
-        guard let rawReason = notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
-              let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else { return }
+    private func handleRouteChange(_ rawReason: UInt) {
+        guard let reason = AVAudioSession.RouteChangeReason(rawValue: rawReason) else { return }
         if reason == .oldDeviceUnavailable {
             stop() // Evita continuar por el altavoz del iPhone al quitarse los lentes.
         }
@@ -109,9 +108,15 @@ public final class BridgeSpeechPlayer: NSObject, AVAudioPlayerDelegate {
         onStateChange?(next)
     }
 
-    deinit {
-        if let interruptionObserver { NotificationCenter.default.removeObserver(interruptionObserver) }
-        if let routeObserver { NotificationCenter.default.removeObserver(routeObserver) }
+    // Tokens are owned by this non-actor helper and removed on release.
+    private final class ObserverTokens {
+        var interruption: NSObjectProtocol?
+        var route: NSObjectProtocol?
+
+        deinit {
+            if let interruption { NotificationCenter.default.removeObserver(interruption) }
+            if let route { NotificationCenter.default.removeObserver(route) }
+        }
     }
 }
 #endif
