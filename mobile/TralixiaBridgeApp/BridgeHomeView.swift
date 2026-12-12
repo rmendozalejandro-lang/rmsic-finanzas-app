@@ -17,6 +17,7 @@ struct BridgeHomeView: View {
     @State private var audioRoute = "Pendiente de comprobar"
     @State private var bluetoothOutput = false
 
+    @State private var continuous = true
     @StateObject private var voice = BridgeVoiceLab()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -62,16 +63,17 @@ struct BridgeHomeView: View {
                     LabeledContent("Escucha", value: voice.status)
                     Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
                         .font(.footnote)
+                    Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
                     Button("Iniciar escucha") {
                         speech.stopSpeaking(at: .immediate)
-                        voice.start()
+                        voice.start(continuous: continuous)
                     }
                     .disabled(voice.busy)
                     Button("Detener y responder") {
                         voice.finish()
                     }
                     .disabled(!voice.listening)
-                    Button("Cancelar escucha", role: .cancel) {
+                    Button("Finalizar conversación", role: .cancel) {
                         voice.cancel()
                     }
                     .disabled(!voice.busy)
@@ -156,9 +158,14 @@ final class BridgeVoiceLab: ObservableObject {
     private var generation = UUID()
     private var timer: Task<Void, Never>?
     private var routeMonitor: Task<Void, Never>?
+    private var replyMonitor: Task<Void, Never>?
+    private var continuous = false
+    private var conversationDeadline = Date.distantPast
 
-    func start() {
+    func start(continuous: Bool = false) {
         guard !busy else { return }
+        self.continuous = continuous
+        conversationDeadline = Date().addingTimeInterval(120)
         stopReply()
         busy = true
         transcript = ""
@@ -192,6 +199,7 @@ final class BridgeVoiceLab: ObservableObject {
     }
 
     private func begin(token: UUID) throws {
+        guard Date() < conversationDeadline else { fail("Tiempo máximo de conversación alcanzado"); return }
         guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
             fail("Reconocimiento local es-CL no disponible en este dispositivo")
             return
@@ -213,6 +221,7 @@ final class BridgeVoiceLab: ObservableObject {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
+        req.contextualStrings = ["Tralixia", "RMSIC", "OT Viva", "Mespack", "Finalizar conversación"]
         request = req
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
@@ -261,11 +270,14 @@ final class BridgeVoiceLab: ObservableObject {
         let text = transcript.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
         cleanup()
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            status = "Sin voz reconocida"
+            continuous = false
+            status = "Conversación finalizada: sin voz reconocida"
             return
         }
-        status = "Prueba finalizada"
-        reply = text.contains("escuchas") || text.contains("disponible")
+        let end = text.contains("finalizar conversacion") || text.contains("terminar conversacion") || text.contains("detener conversacion")
+        if end { continuous = false }
+        status = "Respondiendo"
+        reply = end ? "Conversación finalizada." : text.contains("escuchas") || text.contains("disponible")
             ? "Sí, te escucho. Tralixia está disponible para la prueba."
             : "Recibí tu instrucción. Esta es una prueba de voz, sin operaciones reales."
         let session = AVAudioSession.sharedInstance()
@@ -279,20 +291,48 @@ final class BridgeVoiceLab: ObservableObject {
             }
             let utterance = AVSpeechUtterance(string: reply)
             utterance.voice = AVSpeechSynthesisVoice(language: "es-CL")
+            busy = true
             speaker.speak(utterance)
+            let token = generation
+            replyMonitor = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                guard let self, self.generation == token else { return }
+                while self.speaker.isSpeaking || self.speaker.isPaused {
+                    guard Date() < self.conversationDeadline else { self.cancel(); return }
+                    guard AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }) else { self.cancel(); self.status = "Salida Bluetooth desconectada"; return }
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                }
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                guard self.generation == token else { return }
+                self.replyMonitor = nil
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                guard self.continuous, Date() < self.conversationDeadline else {
+                    self.busy = false
+                    self.status = "Conversación finalizada"
+                    return
+                }
+                self.transcript = ""
+                self.status = "Reactivando escucha Bluetooth"
+                do { try self.begin(token: token) } catch { self.fail(error.localizedDescription) }
+            }
         } catch {
+            busy = false
             status = "Respuesta escrita: audio no disponible"
         }
     }
 
     func stopReply() {
+        if replyMonitor != nil { cancel() }
         speaker.stopSpeaking(at: .immediate)
     }
 
     func cancel() {
         guard busy else { return }
+        continuous = false
+        speaker.stopSpeaking(at: .immediate)
         cleanup()
-        status = "Escucha cancelada"
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        status = "Conversación finalizada"
     }
 
     private func fail(_ message: String) {
@@ -302,6 +342,8 @@ final class BridgeVoiceLab: ObservableObject {
 
     private func cleanup() {
         generation = UUID()
+        replyMonitor?.cancel()
+        replyMonitor = nil
         timer?.cancel()
         timer = nil
         routeMonitor?.cancel()
