@@ -2,6 +2,7 @@ import SwiftUI
 import AVFoundation
 import MWDATCore
 import Speech
+import LocalAuthentication
 
 /// Pantalla inicial de laboratorio: registro de la app y prueba de audio local.
 /// No consulta OT reales ni inicia capturas sin autorización.
@@ -16,6 +17,16 @@ struct BridgeHomeView: View {
     @State private var registered = false
     @State private var audioRoute = "Pendiente de comprobar"
     @State private var bluetoothOutput = false
+    @State private var authorizationUntil: Date? = nil
+    @State private var lastActivity = Date.distantPast
+    @State private var authenticationContext: LAContext? = nil
+    @State private var securityStatus = "Bloqueado"
+    @State private var authenticating = false
+
+    private var authorized: Bool {
+        guard let expiry = authorizationUntil else { return false }
+        return Date() < expiry && Date().timeIntervalSince(lastActivity) < 1800
+    }
 
     @State private var continuous = true
     @AppStorage("bridgePauseMs") private var pauseMs = 3500
@@ -44,6 +55,16 @@ struct BridgeHomeView: View {
                     }
                     .disabled(registered || registering || !registrationReady)
                 }
+                Section("Seguridad del piloto") {
+                    LabeledContent("Acceso local", value: securityStatus)
+                    Button(authenticating ? "Verificando identidad..." : "Autorizar con Face ID") {
+                        Task { await authenticate() }
+                    }.disabled(authenticating || authorized || !registered || !bluetoothOutput)
+                    Button("Bloquear acceso", role: .destructive) { lockAccess() }
+                        .disabled(!authorized && !authenticating)
+                    Text("La biometría protege esta prueba local. Todavía no inicia sesión en Tralixia. Se requiere salida Bluetooth activa.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Comprobación de audio") {
                     Text("Esta prueba usa la voz local del iPhone; no consulta OT Viva ni activa el micrófono de los lentes.")
                         .font(.footnote)
@@ -71,18 +92,22 @@ struct BridgeHomeView: View {
                         Text("Paciente (6 s)").tag(6000)
                     }.disabled(voice.busy)
                     LabeledContent("Modo", value: voice.dictating ? "Observación técnica" : "Conversación")
-                    if !voice.lastObservation.isEmpty {
+                    if authorized && !voice.lastObservation.isEmpty {
                         Text("Última observación local: " + voice.lastObservation)
                     }
                     Button("Iniciar escucha") {
                         speech.stopSpeaking(at: .immediate)
+                        guard authorized else { lockAccess(); return }
+                        lastActivity = Date()
                         voice.start(continuous: continuous, pauseMs: pauseMs)
                     }
-                    .disabled(voice.busy)
+                    .disabled(voice.busy || !authorized)
                     Button("Iniciar observación técnica") {
                         speech.stopSpeaking(at: .immediate)
+                        guard authorized else { lockAccess(); return }
+                        lastActivity = Date()
                         voice.start(continuous: continuous, pauseMs: pauseMs, dictation: true)
-                    }.disabled(voice.busy)
+                    }.disabled(voice.busy || !authorized)
                     Button(voice.dictating ? "Finalizar observación" : "Detener y responder") {
                         voice.finish()
                     }
@@ -91,8 +116,8 @@ struct BridgeHomeView: View {
                         voice.cancel()
                     }
                     .disabled(!voice.busy)
-                    Text(voice.transcript.isEmpty ? "Sin texto reconocido" : voice.transcript)
-                    if !voice.reply.isEmpty {
+                    Text(!authorized ? "Acceso bloqueado" : (voice.transcript.isEmpty ? "Sin texto reconocido" : voice.transcript))
+                    if authorized && !voice.reply.isEmpty {
                         Text(voice.reply).foregroundStyle(.secondary)
                     }
                 }
@@ -104,9 +129,15 @@ struct BridgeHomeView: View {
             }
             .navigationTitle("Tralixia Bridge")
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { voice.cancel(); voice.stopReply() }
+                if phase == .background { lockAccess() }
             }
-            .onDisappear { voice.cancel(); voice.stopReply() }
+            .onDisappear { lockAccess() }
+            .onChange(of: voice.transcript) { _, _ in
+                if authorized && voice.busy { lastActivity = Date() }
+            }
+            .onChange(of: voice.status) { _, status in
+                if status.contains("desconectad") { lockAccess() }
+            }
             .task {
                 guard !observingRegistration else { return }
                 observingRegistration = true
@@ -119,6 +150,7 @@ struct BridgeHomeView: View {
                     registered = state == .registered
                     registrationStatus = registered ? "Autorizada" : (state == .available ? "Pendiente de autorización" : String(describing: state))
                     registrationReady = state == .available
+                    if !registered { lockAccess() }
                     if state == .registered {
                         detail = "Aplicación autorizada por Meta AI. El conteo indica dispositivos visibles para el SDK, no confirma micrófono ni audio."
                     }
@@ -129,6 +161,9 @@ struct BridgeHomeView: View {
                     let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
                     audioRoute = outputs.isEmpty ? "Sin ruta informada" : outputs.map { $0.portName }.joined(separator: ", ")
                     bluetoothOutput = outputs.contains { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }
+                    if (authorizationUntil != nil && !authorized) || (!bluetoothOutput && (authorized || authenticating)) {
+                        lockAccess()
+                    }
                     do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 }
             }
@@ -138,6 +173,45 @@ struct BridgeHomeView: View {
                 }
             }
         }
+    }
+
+    @MainActor
+    private func lockAccess() {
+        authenticationContext?.invalidate()
+        authenticationContext = nil
+        authenticating = false
+        authorizationUntil = nil
+        securityStatus = "Bloqueado"
+        voice.cancel()
+        voice.stopReply()
+        speech.stopSpeaking(at: .immediate)
+    }
+
+    @MainActor
+    private func authenticate() async {
+        guard !authenticating, registered, bluetoothOutput, scenePhase == .active else { return }
+        let context = LAContext()
+        context.localizedFallbackTitle = ""
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error), context.biometryType == .faceID else {
+            securityStatus = "Face ID no disponible o no configurado"
+            return
+        }
+        authenticationContext = context
+        authenticating = true
+        securityStatus = "Verificando identidad"
+        let success = (try? await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, localizedReason: "Autorizar asistencia local de Tralixia")) == true
+        guard authenticationContext === context else { return }
+        authenticationContext = nil
+        authenticating = false
+        guard success, registered, bluetoothOutput, scenePhase != .background else {
+            lockAccess()
+            securityStatus = "Identidad no verificada"
+            return
+        }
+        lastActivity = Date()
+        authorizationUntil = Date().addingTimeInterval(14400)
+        securityStatus = "Autorizado por Face ID"
     }
 
     @MainActor
