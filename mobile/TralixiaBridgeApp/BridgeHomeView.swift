@@ -12,20 +12,31 @@ struct BridgeHomeView: View {
     @State private var deviceCount = 0
     @State private var speech = AVSpeechSynthesizer()
     @State private var observingRegistration = false
+    @State private var registered = false
+    @State private var audioRoute = "Pendiente de comprobar"
+    @State private var bluetoothOutput = false
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("Conexión Meta Wearables") {
-                    LabeledContent("Estado", value: registrationStatus)
-                    LabeledContent("Lentes detectados por SDK", value: "\(deviceCount)")
+                    LabeledContent("Autorización Meta AI", value: registrationStatus)
+                    LabeledContent("Dispositivos visibles por SDK", value: "\(deviceCount)")
+                    LabeledContent("Salida Bluetooth") {
+                        Label(bluetoothOutput ? "Activa" : "No activa", systemImage: bluetoothOutput ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(bluetoothOutput ? Color.green : Color.secondary)
+                    }
+                    LabeledContent("Ruta de audio iOS", value: audioRoute)
+                    Text("La ruta de audio no confirma por sí sola una sesión de conexión DAT. El conteo puede incluir lentes apagados.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
                     Text(detail)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Button(registering ? "Abriendo Meta AI..." : "Conectar aplicación con Meta AI") {
+                    Button(registered ? "Aplicación autorizada" : (registering ? "Abriendo Meta AI..." : "Conectar aplicación con Meta AI")) {
                         Task { await register() }
                     }
-                    .disabled(registering || !registrationReady)
+                    .disabled(registered || registering || !registrationReady)
                 }
                 Section("Comprobación de audio") {
                     Text("Esta prueba usa la voz local del iPhone; no consulta OT Viva ni activa el micrófono de los lentes.")
@@ -51,14 +62,25 @@ struct BridgeHomeView: View {
                 guard !observingRegistration else { return }
                 observingRegistration = true
                 let initial = Wearables.shared.registrationState
-                registrationStatus = String(describing: initial)
+                registered = initial == .registered
+                registrationStatus = registered ? "Autorizada" : (initial == .available ? "Pendiente de autorización" : String(describing: initial))
                 registrationReady = initial == .available
+                defer { observingRegistration = false }
                 for await state in Wearables.shared.registrationStateStream() {
-                    registrationStatus = String(describing: state)
+                    registered = state == .registered
+                    registrationStatus = registered ? "Autorizada" : (state == .available ? "Pendiente de autorización" : String(describing: state))
                     registrationReady = state == .available
                     if state == .registered {
                         detail = "Aplicación autorizada por Meta AI. El conteo indica dispositivos visibles para el SDK, no confirma micrófono ni audio."
                     }
+                }
+            }
+            .task {
+                while !Task.isCancelled {
+                    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+                    audioRoute = outputs.isEmpty ? "Sin ruta informada" : outputs.map { $0.portName }.joined(separator: ", ")
+                    bluetoothOutput = outputs.contains { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }
+                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
                 }
             }
             .task {
