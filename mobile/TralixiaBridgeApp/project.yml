@@ -22,8 +22,6 @@ targets:
       - path: TralixiaBridgeApp.swift
       - path: BridgeHomeView.swift
       - path: ../TralixiaBridge/Sources
-    info:
-      path: Info.plist
     dependencies:
       - package: meta-wearables-dat-ios
         product: MWDATCore
