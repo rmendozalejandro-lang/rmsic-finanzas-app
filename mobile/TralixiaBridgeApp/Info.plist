@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>tralixiabridge</string>
+            </array>
+        </dict>
+    </array>
+    <key>MWDAT</key>
+    <dict>
+        <key>AppLinkURLScheme</key>
+        <string>tralixiabridge://</string>
+        <key>MetaAppID</key>
+        <string>$(META_APP_ID)</string>
+        <key>ClientToken</key>
+        <string>$(CLIENT_TOKEN)</string>
+        <key>TeamID</key>
+        <string>$(DEVELOPMENT_TEAM)</string>
+    </dict>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>processing</string>
+        <string>bluetooth-central</string>
+        <string>bluetooth-peripheral</string>
+    </array>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Tralixia Bridge necesita Bluetooth para conectarse con los lentes Meta autorizados por el usuario.</string>
+</dict>
+</plist>
