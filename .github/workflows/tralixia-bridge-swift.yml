@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'mobile/TralixiaBridge/**'
+      - 'mobile/TralixiaBridgeApp/**'
       - '.github/workflows/tralixia-bridge-swift.yml'
   workflow_dispatch:
 
@@ -24,3 +25,37 @@ jobs:
       - name: Build and test Swift library
         working-directory: mobile/TralixiaBridge
         run: swift test
+
+  ios-app-build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Select Xcode 26.4.1
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.4.1.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          xcodegen --version
+      - name: Generate iOS project
+        working-directory: mobile/TralixiaBridgeApp
+        run: xcodegen generate
+      - name: Resolve Meta SDK
+        working-directory: mobile/TralixiaBridgeApp
+        run: xcodebuild -resolvePackageDependencies -project TralixiaBridge.xcodeproj -scheme TralixiaBridge
+      - name: Compile iOS app without signing
+        working-directory: mobile/TralixiaBridgeApp
+        run: |
+          set -o pipefail
+          xcodebuild -project TralixiaBridge.xcodeproj -scheme TralixiaBridge -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/tralixia-ios" CODE_SIGNING_ALLOWED=NO build | tee "$RUNNER_TEMP/tralixia-ios-build.log"
+      - name: Save compilation log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tralixia-ios-build-log
+          path: ${{ runner.temp }}/tralixia-ios-build.log
+          if-no-files-found: ignore
