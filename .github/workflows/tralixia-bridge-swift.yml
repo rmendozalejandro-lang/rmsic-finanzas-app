@@ -57,6 +57,16 @@ jobs:
         run: |
           set -euo pipefail
           PLIST="$RUNNER_TEMP/tralixia-ios/Build/Products/Debug-iphoneos/TralixiaBridge.app/Info.plist"
+          /usr/bin/plutil -lint "$PLIST"
+          for key in CFBundleIdentifier CFBundleExecutable CFBundleName CFBundlePackageType CFBundleVersion CFBundleShortVersionString; do
+            value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$PLIST")"
+            test -n "$value"
+            case "$value" in *'$('* ) echo "Unexpanded build setting: $key"; exit 1;; esac
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "cl.rmsic.tralixiabridge"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$PLIST")" = "APPL"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
+          test -f "$(dirname "$PLIST")/$EXECUTABLE"
           for key in NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription; do
             test -n "$(/usr/libexec/PlistBuddy -c "Print :$key" "$PLIST")"
           done
