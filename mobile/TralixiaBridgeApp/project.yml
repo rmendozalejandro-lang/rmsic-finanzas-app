@@ -35,4 +35,4 @@ targets:
 packages:
   meta-wearables-dat-ios:
     url: https://github.com/meta/meta-wearables-dat-ios
-    version: 0.4.0
+    version: 1.1.1
