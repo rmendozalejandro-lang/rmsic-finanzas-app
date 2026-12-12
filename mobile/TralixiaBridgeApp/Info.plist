@@ -55,6 +55,10 @@
         <string>bluetooth-central</string>
         <string>bluetooth-peripheral</string>
     </array>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Tralixia Bridge usa el micrófono Bluetooth solo durante una prueba de voz iniciada por ti.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Tralixia Bridge reconoce tus instrucciones de prueba en español.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Tralixia Bridge necesita Bluetooth para conectarse con los lentes Meta autorizados por el usuario.</string>
 </dict>
