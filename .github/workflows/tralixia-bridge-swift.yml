@@ -1,0 +1,100 @@
+name: Tralixia Bridge Swift validation
+
+on:
+  pull_request:
+    paths:
+      - 'mobile/TralixiaBridge/**'
+      - 'mobile/TralixiaBridgeApp/**'
+      - '.github/workflows/tralixia-bridge-swift.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  swift-package-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: swift:6.0
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Report Swift version
+        run: swift --version
+      - name: Build and test Swift library
+        working-directory: mobile/TralixiaBridge
+        run: swift test
+
+  ios-app-build:
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Select Xcode 26.4.1
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.4.1.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          xcodegen --version
+      - name: Generate iOS project
+        working-directory: mobile/TralixiaBridgeApp
+        run: xcodegen generate
+      - name: Resolve Meta SDK
+        working-directory: mobile/TralixiaBridgeApp
+        run: xcodebuild -resolvePackageDependencies -project TralixiaBridge.xcodeproj -scheme TralixiaBridge
+      - name: Compile iOS app without signing
+        working-directory: mobile/TralixiaBridgeApp
+        run: |
+          set -o pipefail
+          xcodebuild -project TralixiaBridge.xcodeproj -scheme TralixiaBridge -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/tralixia-ios" CODE_SIGNING_ALLOWED=NO build | tee "$RUNNER_TEMP/tralixia-ios-build.log"
+
+      - name: Verify compiled privacy and Meta configuration
+        run: |
+          set -euo pipefail
+          PLIST="$RUNNER_TEMP/tralixia-ios/Build/Products/Debug-iphoneos/TralixiaBridge.app/Info.plist"
+          /usr/bin/plutil -lint "$PLIST"
+          for key in CFBundleIdentifier CFBundleExecutable CFBundleName CFBundlePackageType CFBundleVersion CFBundleShortVersionString; do
+            value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$PLIST")"
+            test -n "$value"
+            case "$value" in *'$('* ) echo "Unexpanded build setting: $key"; exit 1;; esac
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "cl.rmsic.tralixiabridge"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$PLIST")" = "APPL"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
+          test -f "$(dirname "$PLIST")/$EXECUTABLE"
+          for key in NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription; do
+            test -n "$(/usr/libexec/PlistBuddy -c "Print :$key" "$PLIST")"
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MWDAT:AppLinkURLScheme' "$PLIST")" = "tralixiabridge://"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$PLIST")" = "tralixiabridge"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")" = "1.0.1"
+      - name: Package unsigned iOS app for local signing
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/tralixia-ios/Build/Products/Debug-iphoneos/TralixiaBridge.app"
+          test -d "$APP"
+          mkdir -p "$RUNNER_TEMP/tralixia-package/Payload"
+          ditto "$APP" "$RUNNER_TEMP/tralixia-package/Payload/TralixiaBridge.app"
+          cd "$RUNNER_TEMP/tralixia-package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/TralixiaBridge-unsigned.ipa" Payload
+          /usr/bin/unzip -t "$RUNNER_TEMP/TralixiaBridge-unsigned.ipa"
+      - name: Upload unsigned IPA (not installable until signed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: TralixiaBridge-unsigned
+          path: ${{ runner.temp }}/TralixiaBridge-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Save compilation log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tralixia-ios-build-log
+          path: ${{ runner.temp }}/tralixia-ios-build.log
+          if-no-files-found: ignore

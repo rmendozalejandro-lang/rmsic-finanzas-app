@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>$(DEVELOPMENT_LANGUAGE)</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>CFBundleDisplayName</key>
+    <string>Tralixia Bridge</string>
+    <key>CFBundleShortVersionString</key>
+    <string>1.0.1</string>
+    <key>CFBundleVersion</key>
+    <string>2</string>
+    <key>UILaunchScreen</key>
+    <dict/>
+    <key>NSBluetoothPeripheralUsageDescription</key>
+    <string>Tralixia Bridge utiliza Bluetooth para detectar los lentes autorizados.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>CFBundleURLName</key>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>tralixiabridge</string>
+            </array>
+        </dict>
+    </array>
+    <key>MWDAT</key>
+    <dict>
+        <key>AppLinkURLScheme</key>
+        <string>tralixiabridge://</string>
+        <key>MetaAppID</key>
+        <string>$(META_APP_ID)</string>
+        <key>ClientToken</key>
+        <string>$(CLIENT_TOKEN)</string>
+        <key>TeamID</key>
+        <string>$(DEVELOPMENT_TEAM)</string>
+    </dict>
+    <key>UIBackgroundModes</key>
+    <array>
+        <string>bluetooth-central</string>
+        <string>bluetooth-peripheral</string>
+    </array>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Tralixia Bridge usa el micrófono Bluetooth solo durante una prueba de voz iniciada por ti.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Tralixia Bridge reconoce tus instrucciones de prueba en español.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>Tralixia Bridge necesita Bluetooth para conectarse con los lentes Meta autorizados por el usuario.</string>
+</dict>
+</plist>

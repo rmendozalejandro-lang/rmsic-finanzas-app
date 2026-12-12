@@ -1,0 +1,386 @@
+import SwiftUI
+import AVFoundation
+import MWDATCore
+import Speech
+
+/// Pantalla inicial de laboratorio: registro de la app y prueba de audio local.
+/// No consulta OT reales ni inicia capturas sin autorización.
+struct BridgeHomeView: View {
+    @State private var registrationStatus = "Pendiente de comprobar"
+    @State private var detail = "Registra esta aplicación con Meta AI cuando esté instalada en el iPhone."
+    @State private var registering = false
+    @State private var registrationReady = false
+    @State private var deviceCount = 0
+    @State private var speech = AVSpeechSynthesizer()
+    @State private var observingRegistration = false
+    @State private var registered = false
+    @State private var audioRoute = "Pendiente de comprobar"
+    @State private var bluetoothOutput = false
+
+    @State private var continuous = true
+    @StateObject private var voice = BridgeVoiceLab()
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Conexión Meta Wearables") {
+                    LabeledContent("Autorización Meta AI", value: registrationStatus)
+                    LabeledContent("Dispositivos visibles por SDK", value: "\(deviceCount)")
+                    LabeledContent("Salida Bluetooth") {
+                        Label(bluetoothOutput ? "Activa" : "No activa", systemImage: bluetoothOutput ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(bluetoothOutput ? Color.green : Color.secondary)
+                    }
+                    LabeledContent("Ruta de audio iOS", value: audioRoute)
+                    Text("La ruta de audio no confirma por sí sola una sesión de conexión DAT. El conteo puede incluir lentes apagados.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button(registered ? "Aplicación autorizada" : (registering ? "Abriendo Meta AI..." : "Conectar aplicación con Meta AI")) {
+                        Task { await register() }
+                    }
+                    .disabled(registered || registering || !registrationReady)
+                }
+                Section("Comprobación de audio") {
+                    Text("Esta prueba usa la voz local del iPhone; no consulta OT Viva ni activa el micrófono de los lentes.")
+                        .font(.footnote)
+                    Button("Reproducir mensaje de prueba") {
+                        speech.stopSpeaking(at: .immediate)
+                        let utterance = AVSpeechUtterance(string: "Tralixia Bridge. Comprobación de audio en el iPhone.")
+                        utterance.voice = AVSpeechSynthesisVoice(language: "es-CL")
+                        speech.speak(utterance)
+                    }
+                    .disabled(voice.busy)
+                    Button("Detener mensaje") {
+                        speech.stopSpeaking(at: .immediate)
+                        voice.stopReply()
+                    }
+                }
+                Section("Prueba de comandos por voz") {
+                    LabeledContent("Micrófono", value: voice.inputName)
+                    LabeledContent("Escucha", value: voice.status)
+                    Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
+                        .font(.footnote)
+                    Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
+                    Button("Iniciar escucha") {
+                        speech.stopSpeaking(at: .immediate)
+                        voice.start(continuous: continuous)
+                    }
+                    .disabled(voice.busy)
+                    Button("Detener y responder") {
+                        voice.finish()
+                    }
+                    .disabled(!voice.listening)
+                    Button("Finalizar conversación", role: .cancel) {
+                        voice.cancel()
+                    }
+                    .disabled(!voice.busy)
+                    Text(voice.transcript.isEmpty ? "Sin texto reconocido" : voice.transcript)
+                    if !voice.reply.isEmpty {
+                        Text(voice.reply).foregroundStyle(.secondary)
+                    }
+                }
+                Section("Estado del piloto") {
+                    Label("Cuenta Meta y modo desarrollador: configurados por el técnico", systemImage: "checkmark.shield")
+                    Label("Registro de esta aplicación: consultar estado arriba", systemImage: "iphone")
+                    Label("Consultas y evidencias reales: no habilitadas aquí", systemImage: "lock.shield")
+                }
+            }
+            .navigationTitle("Tralixia Bridge")
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { voice.cancel(); voice.stopReply() }
+            }
+            .onDisappear { voice.cancel(); voice.stopReply() }
+            .task {
+                guard !observingRegistration else { return }
+                observingRegistration = true
+                let initial = Wearables.shared.registrationState
+                registered = initial == .registered
+                registrationStatus = registered ? "Autorizada" : (initial == .available ? "Pendiente de autorización" : String(describing: initial))
+                registrationReady = initial == .available
+                defer { observingRegistration = false }
+                for await state in Wearables.shared.registrationStateStream() {
+                    registered = state == .registered
+                    registrationStatus = registered ? "Autorizada" : (state == .available ? "Pendiente de autorización" : String(describing: state))
+                    registrationReady = state == .available
+                    if state == .registered {
+                        detail = "Aplicación autorizada por Meta AI. El conteo indica dispositivos visibles para el SDK, no confirma micrófono ni audio."
+                    }
+                }
+            }
+            .task {
+                while !Task.isCancelled {
+                    let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+                    audioRoute = outputs.isEmpty ? "Sin ruta informada" : outputs.map { $0.portName }.joined(separator: ", ")
+                    bluetoothOutput = outputs.contains { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }
+                    do { try await Task.sleep(for: .seconds(1)) } catch { break }
+                }
+            }
+            .task {
+                for await ids in Wearables.shared.devicesStream() {
+                    deviceCount = ids.count
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func register() async {
+        registering = true
+        detail = "Meta AI debe solicitar autorización para esta aplicación."
+        defer { registering = false }
+        do {
+            try await Wearables.shared.startRegistration()
+        } catch {
+            detail = "No se pudo iniciar el registro: \(error.localizedDescription)"
+        }
+    }
+}
+
+@MainActor
+final class BridgeVoiceLab: ObservableObject {
+    @Published private(set) var status = "Lista"
+    @Published private(set) var inputName = "Sin captura"
+    @Published private(set) var transcript = ""
+    @Published private(set) var reply = ""
+    @Published private(set) var busy = false
+    @Published private(set) var listening = false
+
+    private let engine = AVAudioEngine()
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-CL"))
+    private let speaker = AVSpeechSynthesizer()
+    private var recognition: SFSpeechRecognitionTask?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var tapInstalled = false
+    private var sessionConfigured = false
+    private var generation = UUID()
+    private var timer: Task<Void, Never>?
+    private var endpointTimer: Task<Void, Never>?
+    private var routeMonitor: Task<Void, Never>?
+    private var replyMonitor: Task<Void, Never>?
+    private var continuous = false
+    private var conversationDeadline = Date.distantPast
+
+    func start(continuous: Bool = false) {
+        guard !busy else { return }
+        self.continuous = continuous
+        conversationDeadline = Date().addingTimeInterval(120)
+        stopReply()
+        busy = true
+        transcript = ""
+        reply = ""
+        status = "Solicitando permisos"
+        let token = UUID()
+        generation = token
+        Task { [weak self] in
+            guard let self else { return }
+            let speechAllowed = await Self.requestSpeechPermission()
+
+            guard generation == token else { return }
+            guard speechAllowed else { fail("Permiso de reconocimiento no autorizado"); return }
+            status = "Solicitando permiso de micrófono"
+            let micAllowed = await AVAudioApplication.requestRecordPermission()
+            guard generation == token else { return }
+            guard micAllowed else { fail("Permiso de micrófono no autorizado"); return }
+            status = "Configurando micrófono Bluetooth"
+            do { try begin(token: token) } catch { fail(error.localizedDescription) }
+        }
+    }
+
+    // Speech authorization completes on an arbitrary system queue.
+    // Do not inherit MainActor isolation in that callback.
+    private nonisolated static func requestSpeechPermission() async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            SFSpeechRecognizer.requestAuthorization { @Sendable result in
+                continuation.resume(returning: result == .authorized)
+            }
+        }
+    }
+
+    private func begin(token: UUID) throws {
+        guard Date() < conversationDeadline else { fail("Tiempo máximo de conversación alcanzado"); return }
+        guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+            fail("Reconocimiento local es-CL no disponible en este dispositivo")
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+        sessionConfigured = true
+        try session.setActive(true)
+        guard let port = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else {
+            fail("No hay micrófono Bluetooth HFP disponible")
+            return
+        }
+        try session.setPreferredInput(port)
+        guard session.currentRoute.inputs.contains(where: { $0.uid == port.uid }) else {
+            fail("iOS no seleccionó el micrófono Bluetooth. Intenta nuevamente.")
+            return
+        }
+        inputName = port.portName
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = true
+        req.shouldReportPartialResults = true
+        req.contextualStrings = ["Tralixia", "RMSIC", "OT Viva", "Mespack", "Finalizar conversación"]
+        request = req
+        let node = engine.inputNode
+        let format = node.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            fail("Formato de entrada no disponible")
+            return
+        }
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
+            req.append(buffer)
+        }
+        tapInstalled = true
+        engine.prepare()
+        try engine.start()
+        listening = true
+        status = "Escuchando por Bluetooth"
+        recognition = recognizer.recognitionTask(with: req) { @Sendable [weak self] result, error in
+            let text = result?.bestTranscription.formattedString
+            let final = result?.isFinal ?? false
+            let failed = error != nil
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == token else { return }
+                if let text, text != self.transcript {
+                    self.transcript = text
+                    self.scheduleEndpoint(token: token)
+                }
+                if final { self.finish() }
+                else if failed { self.fail("Reconocimiento interrumpido") }
+            }
+        }
+        timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard let self, self.generation == token else { return }
+            self.finish()
+        }
+        routeMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard let self, self.generation == token else { return }
+                if !AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.uid == port.uid }) {
+                    self.fail("Micrófono Bluetooth desconectado")
+                    return
+                }
+            }
+        }
+    }
+
+    // A stable partial result is a provisional endpoint, not proof of silence.
+    // Use the latest partial text; the hard capture limit remains a fallback.
+    private func scheduleEndpoint(token: UUID) {
+        endpointTimer?.cancel()
+        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        endpointTimer = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(1800)) } catch { return }
+            guard let self, self.generation == token, self.listening else { return }
+            self.finish()
+        }
+    }
+
+    func finish() {
+        guard listening else { return }
+        let text = transcript.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
+        cleanup()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            continuous = false
+            status = "Conversación finalizada: sin voz reconocida"
+            return
+        }
+        let end = text.contains("finalizar conversacion") || text.contains("terminar conversacion") || text.contains("detener conversacion")
+        if end { continuous = false }
+        status = "Respondiendo"
+        reply = end ? "Conversación finalizada." : text.contains("escuchas") || text.contains("disponible")
+            ? "Sí, te escucho. Tralixia está disponible para la prueba."
+            : "Recibí tu instrucción. Esta es una prueba de voz, sin operaciones reales."
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setActive(true)
+            guard session.currentRoute.outputs.contains(where: { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }) else {
+                status = "Respuesta escrita: salida Bluetooth no disponible"
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                return
+            }
+            let utterance = AVSpeechUtterance(string: reply)
+            utterance.voice = AVSpeechSynthesisVoice(language: "es-CL")
+            busy = true
+            speaker.speak(utterance)
+            let token = generation
+            replyMonitor = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                guard let self, self.generation == token else { return }
+                while self.speaker.isSpeaking || self.speaker.isPaused {
+                    guard Date() < self.conversationDeadline else { self.cancel(); return }
+                    guard AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }) else { self.cancel(); self.status = "Salida Bluetooth desconectada"; return }
+                    do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+                }
+                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                guard self.generation == token else { return }
+                self.replyMonitor = nil
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                guard self.continuous, Date() < self.conversationDeadline else {
+                    self.busy = false
+                    self.status = "Conversación finalizada"
+                    return
+                }
+                self.transcript = ""
+                self.status = "Reactivando escucha Bluetooth"
+                do { try self.begin(token: token) } catch { self.fail(error.localizedDescription) }
+            }
+        } catch {
+            busy = false
+            status = "Respuesta escrita: audio no disponible"
+        }
+    }
+
+    func stopReply() {
+        if replyMonitor != nil { cancel() }
+        speaker.stopSpeaking(at: .immediate)
+    }
+
+    func cancel() {
+        guard busy else { return }
+        continuous = false
+        speaker.stopSpeaking(at: .immediate)
+        cleanup()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        status = "Conversación finalizada"
+    }
+
+    private func fail(_ message: String) {
+        cleanup()
+        status = message
+    }
+
+    private func cleanup() {
+        generation = UUID()
+        replyMonitor?.cancel()
+        replyMonitor = nil
+        timer?.cancel()
+        timer = nil
+        endpointTimer?.cancel()
+        endpointTimer = nil
+        routeMonitor?.cancel()
+        routeMonitor = nil
+        engine.stop()
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        request?.endAudio()
+        recognition?.cancel()
+        recognition = nil
+        request = nil
+        if sessionConfigured {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            sessionConfigured = false
+        }
+        listening = false
+        busy = false
+        inputName = "Sin captura"
+    }
+}
