@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import MWDATCore
+import Speech
 
 /// Pantalla inicial de laboratorio: registro de la app y prueba de audio local.
 /// No consulta OT reales ni inicia capturas sin autorización.
@@ -15,6 +16,9 @@ struct BridgeHomeView: View {
     @State private var registered = false
     @State private var audioRoute = "Pendiente de comprobar"
     @State private var bluetoothOutput = false
+
+    @StateObject private var voice = BridgeVoiceLab()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack {
@@ -47,8 +51,33 @@ struct BridgeHomeView: View {
                         utterance.voice = AVSpeechSynthesisVoice(language: "es-CL")
                         speech.speak(utterance)
                     }
+                    .disabled(voice.busy)
                     Button("Detener mensaje") {
                         speech.stopSpeaking(at: .immediate)
+                        voice.stopReply()
+                    }
+                }
+                Section("Prueba de comandos por voz") {
+                    LabeledContent("Micrófono", value: voice.inputName)
+                    LabeledContent("Escucha", value: voice.status)
+                    Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
+                        .font(.footnote)
+                    Button("Iniciar escucha") {
+                        speech.stopSpeaking(at: .immediate)
+                        voice.start()
+                    }
+                    .disabled(voice.busy)
+                    Button("Detener y responder") {
+                        voice.finish()
+                    }
+                    .disabled(!voice.listening)
+                    Button("Cancelar escucha", role: .cancel) {
+                        voice.cancel()
+                    }
+                    .disabled(!voice.busy)
+                    Text(voice.transcript.isEmpty ? "Sin texto reconocido" : voice.transcript)
+                    if !voice.reply.isEmpty {
+                        Text(voice.reply).foregroundStyle(.secondary)
                     }
                 }
                 Section("Estado del piloto") {
@@ -58,6 +87,10 @@ struct BridgeHomeView: View {
                 }
             }
             .navigationTitle("Tralixia Bridge")
+            .onChange(of: scenePhase) { _, phase in
+                if phase != .active { voice.cancel(); voice.stopReply() }
+            }
+            .onDisappear { voice.cancel(); voice.stopReply() }
             .task {
                 guard !observingRegistration else { return }
                 observingRegistration = true
@@ -101,5 +134,184 @@ struct BridgeHomeView: View {
         } catch {
             detail = "No se pudo iniciar el registro: \(error.localizedDescription)"
         }
+    }
+}
+
+@MainActor
+final class BridgeVoiceLab: ObservableObject {
+    @Published private(set) var status = "Lista"
+    @Published private(set) var inputName = "Sin captura"
+    @Published private(set) var transcript = ""
+    @Published private(set) var reply = ""
+    @Published private(set) var busy = false
+    @Published private(set) var listening = false
+
+    private let engine = AVAudioEngine()
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-CL"))
+    private let speaker = AVSpeechSynthesizer()
+    private var recognition: SFSpeechRecognitionTask?
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var tapInstalled = false
+    private var sessionConfigured = false
+    private var generation = UUID()
+    private var timer: Task<Void, Never>?
+    private var routeMonitor: Task<Void, Never>?
+
+    func start() {
+        guard !busy else { return }
+        stopReply()
+        busy = true
+        transcript = ""
+        reply = ""
+        status = "Solicitando permisos"
+        let token = UUID()
+        generation = token
+        Task { [weak self] in
+            guard let self else { return }
+            let speechAllowed = await withCheckedContinuation { continuation in
+                SFSpeechRecognizer.requestAuthorization { result in
+                    continuation.resume(returning: result == .authorized)
+                }
+            }
+            guard generation == token else { return }
+            guard speechAllowed else { fail("Permiso de reconocimiento no autorizado"); return }
+            let micAllowed = await AVAudioApplication.requestRecordPermission()
+            guard generation == token else { return }
+            guard micAllowed else { fail("Permiso de micrófono no autorizado"); return }
+            do { try begin(token: token) } catch { fail(error.localizedDescription) }
+        }
+    }
+
+    private func begin(token: UUID) throws {
+        guard let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else {
+            fail("Reconocimiento local es-CL no disponible en este dispositivo")
+            return
+        }
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+        sessionConfigured = true
+        try session.setActive(true)
+        guard let port = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else {
+            fail("No hay micrófono Bluetooth HFP disponible")
+            return
+        }
+        try session.setPreferredInput(port)
+        guard session.currentRoute.inputs.contains(where: { $0.uid == port.uid }) else {
+            fail("iOS no seleccionó el micrófono Bluetooth. Intenta nuevamente.")
+            return
+        }
+        inputName = port.portName
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.requiresOnDeviceRecognition = true
+        req.shouldReportPartialResults = true
+        request = req
+        let node = engine.inputNode
+        let format = node.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            fail("Formato de entrada no disponible")
+            return
+        }
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            req.append(buffer)
+        }
+        tapInstalled = true
+        engine.prepare()
+        try engine.start()
+        listening = true
+        status = "Escuchando por Bluetooth"
+        recognition = recognizer.recognitionTask(with: req) { [weak self] result, error in
+            let text = result?.bestTranscription.formattedString
+            let final = result?.isFinal ?? false
+            let failed = error != nil
+            Task { @MainActor [weak self] in
+                guard let self, self.generation == token else { return }
+                if let text { self.transcript = text }
+                if final { self.finish() }
+                else if failed { self.fail("Reconocimiento interrumpido") }
+            }
+        }
+        timer = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard let self, self.generation == token else { return }
+            self.finish()
+        }
+        routeMonitor = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
+                guard let self, self.generation == token else { return }
+                if !AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.uid == port.uid }) {
+                    self.fail("Micrófono Bluetooth desconectado")
+                    return
+                }
+            }
+        }
+    }
+
+    func finish() {
+        guard listening else { return }
+        let text = transcript.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
+        cleanup()
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            status = "Sin voz reconocida"
+            return
+        }
+        status = "Prueba finalizada"
+        reply = text.contains("escuchas") || text.contains("disponible")
+            ? "Sí, te escucho. Tralixia está disponible para la prueba."
+            : "Recibí tu instrucción. Esta es una prueba de voz, sin operaciones reales."
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setActive(true)
+            guard session.currentRoute.outputs.contains(where: { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }) else {
+                status = "Respuesta escrita: salida Bluetooth no disponible"
+                try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                return
+            }
+            let utterance = AVSpeechUtterance(string: reply)
+            utterance.voice = AVSpeechSynthesisVoice(language: "es-CL")
+            speaker.speak(utterance)
+        } catch {
+            status = "Respuesta escrita: audio no disponible"
+        }
+    }
+
+    func stopReply() {
+        speaker.stopSpeaking(at: .immediate)
+    }
+
+    func cancel() {
+        guard busy else { return }
+        cleanup()
+        status = "Escucha cancelada"
+    }
+
+    private func fail(_ message: String) {
+        cleanup()
+        status = message
+    }
+
+    private func cleanup() {
+        generation = UUID()
+        timer?.cancel()
+        timer = nil
+        routeMonitor?.cancel()
+        routeMonitor = nil
+        engine.stop()
+        if tapInstalled {
+            engine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
+        request?.endAudio()
+        recognition?.cancel()
+        recognition = nil
+        request = nil
+        if sessionConfigured {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            sessionConfigured = false
+        }
+        listening = false
+        busy = false
+        inputName = "Sin captura"
     }
 }
