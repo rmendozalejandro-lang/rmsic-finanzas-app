@@ -88,7 +88,7 @@ struct BridgeHomeView: View {
             }
             .navigationTitle("Tralixia Bridge")
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active { voice.cancel(); voice.stopReply() }
+                if phase == .background { voice.cancel(); voice.stopReply() }
             }
             .onDisappear { voice.cancel(); voice.stopReply() }
             .task {
@@ -168,17 +168,26 @@ final class BridgeVoiceLab: ObservableObject {
         generation = token
         Task { [weak self] in
             guard let self else { return }
-            let speechAllowed = await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { result in
-                    continuation.resume(returning: result == .authorized)
-                }
-            }
+            let speechAllowed = await Self.requestSpeechPermission()
+
             guard generation == token else { return }
             guard speechAllowed else { fail("Permiso de reconocimiento no autorizado"); return }
+            status = "Solicitando permiso de micrófono"
             let micAllowed = await AVAudioApplication.requestRecordPermission()
             guard generation == token else { return }
             guard micAllowed else { fail("Permiso de micrófono no autorizado"); return }
+            status = "Configurando micrófono Bluetooth"
             do { try begin(token: token) } catch { fail(error.localizedDescription) }
+        }
+    }
+
+    // Speech authorization completes on an arbitrary system queue.
+    // Do not inherit MainActor isolation in that callback.
+    private nonisolated static func requestSpeechPermission() async -> Bool {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+            SFSpeechRecognizer.requestAuthorization { @Sendable result in
+                continuation.resume(returning: result == .authorized)
+            }
         }
     }
 
@@ -211,7 +220,7 @@ final class BridgeVoiceLab: ObservableObject {
             fail("Formato de entrada no disponible")
             return
         }
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+        node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
             req.append(buffer)
         }
         tapInstalled = true
@@ -219,7 +228,7 @@ final class BridgeVoiceLab: ObservableObject {
         try engine.start()
         listening = true
         status = "Escuchando por Bluetooth"
-        recognition = recognizer.recognitionTask(with: req) { [weak self] result, error in
+        recognition = recognizer.recognitionTask(with: req) { @Sendable [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let final = result?.isFinal ?? false
             let failed = error != nil
