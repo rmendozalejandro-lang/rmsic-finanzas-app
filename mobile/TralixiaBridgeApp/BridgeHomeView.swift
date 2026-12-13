@@ -36,6 +36,8 @@ struct BridgeHomeView: View {
     @State private var pilotRequest: Task<Void, Never>? = nil
     @State private var pilotGeneration = UUID()
     @State private var observationContext = ""
+    @State private var observationBinding: PilotObservationBinding?
+    @State private var observationSubmitted = false
 
     private var authorized: Bool {
         guard let expiry = authorizationUntil else { return false }
@@ -283,6 +285,8 @@ struct BridgeHomeView: View {
         voice.cancel()
         voice.clearPilotObservation()
         observationContext = ""
+        observationBinding = nil
+        observationSubmitted = false
         pilotPassword = ""
         pilotToken = ""
         pilotCompanies = []
@@ -302,6 +306,17 @@ struct BridgeHomeView: View {
             .replacingOccurrences(of: "o te", with: "ot")
             .replacingOccurrences(of: "o t", with: "ot")
             .replacingOccurrences(of: "r m s i c", with: "rmsic")
+        let exact = command.hasPrefix("tralixia ") ? String(command.dropFirst(9)) : command
+        if ["confirmar observacion", "confirmo observacion", "confirmar guardado", "guardar observacion"].contains(exact) {
+            return await savePilotObservation()
+        }
+        if exact == "descartar observacion" {
+            observationBinding = nil
+            observationSubmitted = false
+            observationContext = ""
+            voice.discardObservation()
+            return "Borrador descartado."
+        }
         let words = command.split(separator: " ").map(String.init)
         let selection = words.contains(where: { ["seleccionar", "selecciona", "seleccione", "elige", "elegir", "abrir", "abre", "cambiar", "cambia"].contains($0) })
         let orderMention = words.contains("ot") || words.contains("orden") || words.contains("ordenes")
@@ -402,7 +417,18 @@ struct BridgeHomeView: View {
                 return answer
             }
             if current { return label }
-            if dictation { observationContext = label; return nil }
+            if dictation {
+                if observationBinding != nil && !observationSubmitted && !voice.lastObservation.isEmpty {
+                    return "Hay una observación pendiente. Confírmala o descártala primero."
+                }
+                let detail = try await client.context(accessToken: pilotToken, companyID: company.id, orderID: order.id)
+                guard !Task.isCancelled, authorized, pilotGeneration == generation, pilotCompanyID == company.id, pilotOrderID == order.id else { return "Contexto interrumpido." }
+                guard let viva = detail.viva, let technicalCase = viva.caso, let active = viva.sesion else { return "No hay sesión técnica activa para registrar observaciones." }
+                observationBinding = PilotObservationBinding(id: UUID(), empresa_id: company.id, ot_id: order.id, caso_id: technicalCase.id, sesion_id: active.id, usuario: detail.usuario)
+                observationSubmitted = false
+                observationContext = label
+                return nil
+            }
             return nil
         } catch {
             guard !Task.isCancelled, pilotGeneration == generation else { return nil }
@@ -410,6 +436,46 @@ struct BridgeHomeView: View {
             pilotOrderID = nil
             pilotStatus = "No se pudieron verificar permisos. Actualiza la sesión."
             return "No pude verificar tus permisos. No se realizará ninguna operación."
+        }
+    }
+
+    @MainActor
+    private func savePilotObservation() async -> String {
+        guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty,
+              let binding = observationBinding, binding.empresa_id == pilotCompanyID, binding.ot_id == pilotOrderID else {
+            return "No hay una observación vinculada a esta OT."
+        }
+        guard !observationSubmitted else { return "La observación ya está guardada." }
+        let text = voice.lastObservation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text.count <= 4000 else { return "No hay texto válido para guardar." }
+        guard let url = URL(string: pilotServer), url.scheme == "https",
+              url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
+              url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/" else { return "Servidor piloto no disponible." }
+        let generation = pilotGeneration
+        let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let client = try BridgeCompanyClient(baseURL: url, session: session)
+            let context = try await client.context(accessToken: pilotToken, companyID: binding.empresa_id, orderID: binding.ot_id)
+            guard !Task.isCancelled, authorized, pilotGeneration == generation, context.usuario == binding.usuario,
+                  context.viva?.caso?.id == binding.caso_id, observationBinding?.id == binding.id else { return "No se pudo verificar el contexto." }
+            var request = URLRequest(url: url.appendingPathComponent("api/bridge/observacion"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+            request.httpMethod = "POST"
+            request.setValue("Bearer " + pilotToken, forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONEncoder().encode(PilotObservationBody(id: binding.id, empresa_id: binding.empresa_id, ot_id: binding.ot_id, caso_id: binding.caso_id, sesion_id: binding.sesion_id, texto: text))
+            let (data, response) = try await session.data(for: request)
+            guard !Task.isCancelled, authorized, pilotGeneration == generation, observationBinding?.id == binding.id else { return "Confirmación interrumpida." }
+            guard let http = response as? HTTPURLResponse, [200,201].contains(http.statusCode),
+                  let receipt = try? JSONDecoder().decode(PilotObservationReceipt.self, from: data),
+                  receipt.guardado, receipt.id == binding.id else {
+                return "No pude confirmar el guardado. El borrador sigue pendiente."
+            }
+            observationSubmitted = true
+            return "Observación guardada en OT Viva."
+        } catch {
+            return "No pude confirmar el guardado. Si mantienes la sesión, puedes repetir confirmar observación."
         }
     }
 
@@ -823,7 +889,7 @@ final class BridgeVoiceLab: ObservableObject {
             dictating = false
             continuous = true
             conversationDeadline = Date().addingTimeInterval(conversationLimit)
-            speakReply(lastObservation.isEmpty ? "No se capturó contenido técnico. Inicia otra observación e intenta nuevamente." : "Observación recibida. Texto conservado en esta prueba local.")
+            speakReply(lastObservation.isEmpty ? "No se capturó contenido técnico. Inicia otra observación e intenta nuevamente." : "Borrador: " + lastObservation + ". Di confirmar observación para guardar en el piloto, o descartar observación.")
             return
         }
         if isStopCommand(text, target: "conversacion") {
@@ -917,6 +983,12 @@ final class BridgeVoiceLab: ObservableObject {
                 do { try self.begin(token: token) } catch { self.fail(error.localizedDescription) }
             }
         }
+    }
+
+    func discardObservation() {
+        lastObservation = ""
+        dictationPartial = ""
+        observationParts = []
     }
 
     func clearPilotObservation() {
@@ -1015,4 +1087,26 @@ private final class PilotNoRedirect: NSObject, URLSessionTaskDelegate, Sendable 
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         completionHandler(nil)
     }
+}
+
+private struct PilotObservationBinding {
+    let id: UUID
+    let empresa_id: UUID
+    let ot_id: UUID
+    let caso_id: UUID
+    let sesion_id: UUID
+    let usuario: UUID
+}
+private struct PilotObservationBody: Encodable {
+    let id: UUID
+    let empresa_id: UUID
+    let ot_id: UUID
+    let caso_id: UUID
+    let sesion_id: UUID
+    let texto: String
+    let confirmado = true
+}
+private struct PilotObservationReceipt: Decodable {
+    let guardado: Bool
+    let id: UUID
 }
