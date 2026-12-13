@@ -58,7 +58,7 @@ jobs:
           ROOT="$RUNNER_TEMP/tralixia-ios/SourcePackages"
           find "$ROOT" -type f -name '*.swiftinterface' | grep -E '/MWDAT(Camera|Core)\.framework/' | grep -E 'arm64-apple-ios\.swiftinterface$' | while IFS= read -r file; do
             echo "=== $file ==="
-            grep -E 'public |open ' "$file" | grep -Ei 'camera|photo|stream|session|permission|deviceSelector|capture|listener' || true
+            grep -A 35 -E 'public (class|struct|enum|protocol) (Wearables|WearablesInterface|DeviceSession|DeviceSessionState|AutoDeviceSelector|Permission|PermissionStatus|Announcer|AnyListenerToken|Camera|Stream|StreamState|PhotoData|PhotoCaptureFormat)([ :{]|$)' "$file" || true
           done
           echo "SDK interface inspection finished"
 
