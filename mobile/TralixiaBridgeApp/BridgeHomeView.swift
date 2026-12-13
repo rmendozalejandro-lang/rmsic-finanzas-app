@@ -163,6 +163,7 @@ struct BridgeHomeView: View {
                         Text("Paciente (6 s)").tag(6000)
                     }.disabled(voice.busy)
                     LabeledContent("Modo", value: voice.dictating ? "Observación técnica" : "Conversación")
+                    if authorized && voice.dictating { Text("Dictado activo: espera a que termine el aviso hablado antes de comenzar.").font(.footnote) }
                     if authorized && !voice.lastObservation.isEmpty {
                         Text("Última observación local: " + voice.lastObservation)
                     }
@@ -524,6 +525,7 @@ final class BridgeVoiceLab: ObservableObject {
     @Published private(set) var dictating = false
     @Published private(set) var lastObservation = ""
     private var observationParts: [String] = []
+    private var dictationPartial = ""
     private var pauseMs = 3500
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-CL"))
@@ -553,6 +555,8 @@ final class BridgeVoiceLab: ObservableObject {
         self.pauseMs = min(6000, max(1800, pauseMs))
         dictating = dictation
         observationParts = []
+        dictationPartial = ""
+        if dictation { lastObservation = "" }
         silentRetries = 0
         conversationDeadline = Date().addingTimeInterval(dictation ? 300 : conversationLimit)
         stopReply()
@@ -646,6 +650,8 @@ final class BridgeVoiceLab: ObservableObject {
                 }
                 if self.dictating {
                     let normalized = self.normalized(self.transcript)
+                    let content = self.observationContent(self.transcript)
+                    if !content.isEmpty { self.dictationPartial = content }
                     if normalized.hasSuffix("finalizar observacion") || normalized.hasSuffix("terminar observacion") {
                         self.finish()
                     } else if final {
@@ -702,10 +708,17 @@ final class BridgeVoiceLab: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
 
+    private func observationContent(_ raw: String) -> String {
+        raw.replacingOccurrences(of: #"\b(?:finalizar|terminar)\s+observaci[oó]n[\s.!?,;:]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+    }
+
     private func preserveObservation() {
-        let part = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = observationContent(transcript)
+        let part = content.isEmpty ? dictationPartial : content
         if !part.isEmpty { observationParts.append(part) }
         lastObservation = observationParts.joined(separator: " ")
+        dictationPartial = ""
         transcript = ""
     }
 
@@ -755,7 +768,7 @@ final class BridgeVoiceLab: ObservableObject {
             dictating = false
             continuous = true
             conversationDeadline = Date().addingTimeInterval(conversationLimit)
-            speakReply("Observación recibida. Texto conservado en esta prueba local.")
+            speakReply(lastObservation.isEmpty ? "No se capturó contenido técnico. Inicia otra observación e intenta nuevamente." : "Observación recibida. Texto conservado en esta prueba local.")
             return
         }
         if let handler = commandHandler, !text.isEmpty,
@@ -779,6 +792,8 @@ final class BridgeVoiceLab: ObservableObject {
         if text.contains("iniciar observacion") || text.contains("iniciar dictado") {
             dictating = true
             observationParts = []
+            dictationPartial = ""
+            lastObservation = ""
             continuous = true
             conversationDeadline = Date().addingTimeInterval(300)
             speakReply("Adelante, te escucho. Di finalizar observación cuando termines.")
@@ -837,6 +852,7 @@ final class BridgeVoiceLab: ObservableObject {
 
     func clearPilotObservation() {
         lastObservation = ""
+        dictationPartial = ""
         lastCommand = ""
         observationParts = []
         transcript = ""
