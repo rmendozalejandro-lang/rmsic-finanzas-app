@@ -28,10 +28,16 @@ public struct BridgeOrder: Codable, Sendable, Identifiable {
     }
 }
 
+public struct BridgeVivaCase: Decodable, Sendable { public let id: UUID; public let titulo: String; public let estado: String }
+public struct BridgeVivaSession: Decodable, Sendable { public let id: UUID; public let estado: String; public let iniciado_at: String }
+public struct BridgeVivaEvent: Decodable, Sendable { public let id: UUID; public let tipo_evento: String; public let texto_original: String; public let ocurrido_at: String }
+public struct BridgeVivaContext: Decodable, Sendable { public let caso: BridgeVivaCase?; public let sesion: BridgeVivaSession?; public let eventos: [BridgeVivaEvent] }
+
 public struct BridgeCompanyContext: Decodable, Sendable {
     public let usuario: UUID
     public let empresas: [BridgeCompany]
     public let ordenes: [BridgeOrder]
+    public let viva: BridgeVivaContext?
 }
 
 public struct BridgeCompanyClient: Sendable {
@@ -48,7 +54,7 @@ public struct BridgeCompanyClient: Sendable {
         self.session = session
     }
 
-    public func context(accessToken: String, companyID: UUID? = nil) async throws -> BridgeCompanyContext {
+    public func context(accessToken: String, companyID: UUID? = nil, orderID: UUID? = nil) async throws -> BridgeCompanyContext {
         guard !accessToken.isEmpty, !accessToken.contains("\n"), !accessToken.contains("\r") else {
             throw BridgeClientError.emptyToken
         }
@@ -58,6 +64,10 @@ public struct BridgeCompanyClient: Sendable {
         }
         if let companyID {
             components.queryItems = [URLQueryItem(name: "empresa", value: companyID.uuidString.lowercased())]
+        }
+        if let orderID {
+            guard companyID != nil else { throw BridgeClientError.invalidOrderID }
+            components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "ot", value: orderID.uuidString.lowercased())]
         }
         guard let url = components.url else { throw BridgeClientError.invalidConfiguration }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -73,6 +83,7 @@ public struct BridgeCompanyClient: Sendable {
             if let companyID, !result.empresas.contains(where: { $0.id == companyID }) {
                 throw BridgeClientError.forbidden
             }
+            if let orderID, !result.ordenes.contains(where: { $0.id == orderID }) || result.viva == nil { throw BridgeClientError.forbidden }
             return result
         case 401: throw BridgeClientError.unauthorized
         case 403: throw BridgeClientError.forbidden
