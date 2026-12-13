@@ -51,6 +51,7 @@ struct BridgeHomeView: View {
     @StateObject private var voice = BridgeVoiceLab()
     @State private var photoPreview: UIImage?
     @State private var photoBusy = false
+    @State private var photoStatus = "Selecciona una OT e inicia la prueba con el iPhone desbloqueado."
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -204,8 +205,13 @@ struct BridgeHomeView: View {
                     Text("Captura solicitada expresamente. La imagen permanece en memoria; no se envía a ninguna OT.")
                         .font(.footnote)
                     Button(photoBusy ? "Capturando..." : "Tomar fotografía de prueba") {
-                        Task { pilotStatus = await capturePilotPhoto() }
+                        Task { photoStatus = await capturePilotPhoto() }
                     }.disabled(photoBusy || voice.busy || !authorized || !registered || !bluetoothOutput || pilotToken.isEmpty || pilotOrderID == nil)
+                    Text(photoStatus).font(.footnote)
+                    if !authorized || !registered || !bluetoothOutput || pilotToken.isEmpty || pilotOrderID == nil {
+                        Text("Requisitos: Face ID, Meta autorizado, Bluetooth activo, sesión piloto y OT seleccionada.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if voice.busy { Text("Finaliza la conversación para probar el botón manual.").font(.footnote) }
                     if authorized, let photoPreview {
                         Image(uiImage: photoPreview).resizable().scaledToFit()
                         Button("Descartar fotografía", role: .destructive) { self.photoPreview = nil }
@@ -315,15 +321,20 @@ struct BridgeHomeView: View {
         guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty, pilotOrderID != nil, !photoBusy else { return "Selecciona una OT autorizada antes de capturar." }
         guard scenePhase == .active else { return "Desbloquea el iPhone para esta primera prueba de cámara." }
         photoBusy = true
+        photoStatus = "Verificando permiso de cámara Meta…"
         photoPreview = nil
         let generation = pilotGeneration
         defer { photoBusy = false }
         do {
             let wearables = Wearables.shared
             var permission = try await wearables.checkPermissionStatus(.camera)
-            if permission != .granted { permission = try await wearables.requestPermission(.camera) }
+            if permission != .granted {
+                photoStatus = "Solicitando autorización de cámara en Meta AI…"
+                permission = try await wearables.requestPermission(.camera)
+            }
             guard permission == .granted else { return "Permiso de cámara no concedido." }
             guard authorized, pilotGeneration == generation, !Task.isCancelled else { return "Captura cancelada." }
+            photoStatus = "Permiso concedido. Buscando lentes e iniciando sesión DAT…"
             let selector = AutoDeviceSelector(wearables: wearables)
             let session = try wearables.createSession(deviceSelector: selector)
             defer { session.stop() }
@@ -333,12 +344,14 @@ struct BridgeHomeView: View {
                 guard Date() < deadline, authorized, pilotGeneration == generation, session.state != .stopped else { return "No se pudo iniciar la sesión de cámara." }
                 try await Task.sleep(for: .milliseconds(150))
             }
+            photoStatus = "Sesión DAT iniciada. Activando cámara…"
             guard let camera = try session.addCamera() else { return "Cámara no disponible." }
             defer { camera.stop() }
             let stream = camera.stream
             let (images, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let listener = stream.photoDataPublisher.listen { photo in continuation.yield(photo.data) }
             defer { continuation.finish(); Task { await listener.cancel() } }
+            photoStatus = "Esperando conexión de transmisión de cámara…"
             stream.start()
             defer { stream.stop() }
             let streamDeadline = Date().addingTimeInterval(20)
@@ -347,7 +360,9 @@ struct BridgeHomeView: View {
                 try await Task.sleep(for: .milliseconds(150))
             }
             guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
+            photoStatus = "Cámara activa. Solicitando fotografía JPEG…"
             guard stream.capturePhoto(format: .jpeg) else { return "Los lentes no aceptaron la captura." }
+            photoStatus = "Solicitud aceptada. Esperando imagen de los lentes…"
             let timeout = Task { try? await Task.sleep(for: .seconds(20)); continuation.finish() }
             defer { timeout.cancel() }
             for await data in images {
@@ -372,7 +387,9 @@ struct BridgeHomeView: View {
             .replacingOccurrences(of: "r m s i c", with: "rmsic")
         let exact = command.hasPrefix("tralixia ") ? String(command.dropFirst(9)) : command
         if command.hasPrefix("tralixia "), ["toma una fotografia", "tomar una fotografia", "toma una foto", "tomar foto"].contains(exact) {
-            return await capturePilotPhoto()
+            let result = await capturePilotPhoto()
+            photoStatus = result
+            return result
         }
         if ["confirmar observacion", "confirmo observacion", "confirmar guardado", "guardar observacion"].contains(exact) {
             return await savePilotObservation()
