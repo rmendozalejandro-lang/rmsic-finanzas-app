@@ -34,6 +34,7 @@ struct BridgeHomeView: View {
     @State private var pilotStatus = "Sin sesión"
     @State private var pilotRequest: Task<Void, Never>? = nil
     @State private var pilotGeneration = UUID()
+    @State private var observationContext = ""
 
     private var authorized: Bool {
         guard let expiry = authorizationUntil else { return false }
@@ -97,9 +98,10 @@ struct BridgeHomeView: View {
                                 .disabled(pilotEmail.isEmpty || pilotPassword.isEmpty || pilotRequest != nil)
                         } else {
                             Button("Actualizar empresas") { loadPilotContext(company: nil) }
-                                .disabled(pilotRequest != nil)
+                                .disabled(pilotRequest != nil || voice.busy)
                         }
                         Text(pilotStatus).font(.footnote)
+                        if !observationContext.isEmpty { Text("Contexto de observación: " + observationContext).font(.footnote) }
                         ForEach(pilotCompanies) { company in
                             Button {
                                 loadPilotContext(company: company.id)
@@ -109,7 +111,7 @@ struct BridgeHomeView: View {
                                     Spacer()
                                     if pilotCompanyID == company.id { Image(systemName: "checkmark") }
                                 }
-                            }.disabled(pilotRequest != nil)
+                            }.disabled(pilotRequest != nil || voice.busy)
                         }
                         ForEach(pilotOrders) { order in
                             Button {
@@ -121,7 +123,7 @@ struct BridgeHomeView: View {
                                     Spacer()
                                     if pilotOrderID == order.id { Image(systemName: "checkmark") }
                                 }
-                            }
+                            }.disabled(voice.busy || pilotRequest != nil)
                         }
                         Button("Cerrar sesión piloto", role: .destructive) { clearPilotContext() }
                     } else {
@@ -162,14 +164,15 @@ struct BridgeHomeView: View {
                         speech.stopSpeaking(at: .immediate)
                         guard authorized else { lockAccess(); return }
                         lastActivity = Date()
-                        voice.start(continuous: continuous, pauseMs: pauseMs)
+                        voice.start(continuous: continuous, pauseMs: pauseMs, commandHandler: handlePilotCommand)
                     }
                     .disabled(voice.busy || !authorized)
                     Button("Iniciar observación técnica") {
                         speech.stopSpeaking(at: .immediate)
                         guard authorized else { lockAccess(); return }
                         lastActivity = Date()
-                        voice.start(continuous: continuous, pauseMs: pauseMs, dictation: true)
+                        guard pilotToken.isEmpty else { pilotStatus = "Usa Iniciar escucha y di iniciar observación técnica para verificar permisos."; return }
+                        voice.start(continuous: continuous, pauseMs: pauseMs, dictation: true, commandHandler: handlePilotCommand)
                     }.disabled(voice.busy || !authorized)
                     Button(voice.dictating ? "Finalizar observación" : "Detener y responder") {
                         voice.finish()
@@ -256,6 +259,9 @@ struct BridgeHomeView: View {
         pilotGeneration = UUID()
         pilotRequest?.cancel()
         pilotRequest = nil
+        voice.cancel()
+        voice.clearPilotObservation()
+        observationContext = ""
         pilotPassword = ""
         pilotToken = ""
         pilotCompanies = []
@@ -266,13 +272,86 @@ struct BridgeHomeView: View {
     }
 
     @MainActor
+    private func handlePilotCommand(_ text: String) async -> String? {
+        guard authorized else { return "Acceso bloqueado." }
+        let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let command = words.joined(separator: " ")
+        let companySelect = command.contains("seleccionar empresa") || command.contains("seleccionar rmsic") || command.contains("seleccionar industrial") || command.contains("cambiar a")
+        let companyList = command.contains("empresas") && !companySelect
+        let orderList = command.contains("ordenes de trabajo") || command.contains("ot disponibles") || command.contains("que ot tengo")
+        let orderSelect = command.contains("seleccionar ot") || command.contains("seleccionar orden") || command.contains("abrir ot")
+        let current = command.contains("en que ot") || command.contains("ot activa") || command.contains("orden activa")
+        let dictation = command.contains("iniciar observacion") || command.contains("iniciar dictado")
+        guard companyList || companySelect || orderList || orderSelect || current || dictation else { return nil }
+        if pilotToken.isEmpty { return dictation ? nil : "Inicia sesión en el piloto antes de consultar empresas u órdenes." }
+        guard pilotRequest == nil else { return "Hay una consulta en curso." }
+        guard let url = URL(string: pilotServer), url.scheme == "https",
+              url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app" else { return "Servidor piloto no disponible." }
+        let generation = pilotGeneration
+        let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let client = try BridgeCompanyClient(baseURL: url, session: session)
+            let selectedCompany = pilotCompanyID
+            let response = try await client.context(accessToken: pilotToken, companyID: companyList || companySelect ? nil : selectedCompany)
+            guard !Task.isCancelled, authorized, pilotGeneration == generation else { return nil }
+            pilotCompanies = response.empresas
+            lastActivity = Date()
+            if companyList {
+                return response.empresas.isEmpty ? "No tienes empresas autorizadas." : "Tus empresas son: " + response.empresas.map(\.nombre).joined(separator: ", ")
+            }
+            if companySelect {
+                let matches = response.empresas.filter {
+                    let name = $0.nombre.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
+                    let first = name.split(separator: " ").first.map(String.init) ?? name
+                    return words.contains(first)
+                }
+                guard matches.count == 1, let company = matches.first else { return "Indica una empresa autorizada por su nombre." }
+                let orders = try await client.context(accessToken: pilotToken, companyID: company.id)
+                guard !Task.isCancelled, authorized, pilotGeneration == generation else { return nil }
+                pilotCompanies = orders.empresas
+                pilotCompanyID = company.id
+                pilotOrderID = nil
+                pilotOrders = orders.ordenes
+                pilotStatus = "OT autorizadas: " + String(orders.ordenes.count)
+                return "Empresa seleccionada: " + company.nombre + ". Tienes " + String(orders.ordenes.count) + " órdenes autorizadas."
+            }
+            guard selectedCompany != nil else { return "Selecciona primero una empresa." }
+            pilotOrders = response.ordenes
+            if !pilotOrders.contains(where: { $0.id == pilotOrderID }) { pilotOrderID = nil }
+            if orderSelect {
+                let numbers = ["uno":"1","una":"1","dos":"2","tres":"3","cuatro":"4","cinco":"5","seis":"6","siete":"7","ocho":"8","nueve":"9","diez":"10"]
+                let candidates = words.compactMap { Int($0).map(String.init) ?? numbers[$0] }
+                guard candidates.count == 1, let folio = candidates.first,
+                      let order = pilotOrders.first(where: { $0.folio == folio }) else { return "No encontré una OT autorizada con ese número." }
+                pilotOrderID = order.id
+                return "Seleccionada OT " + order.folio + ", " + (order.titulo ?? "")
+            }
+            if orderList {
+                return pilotOrders.isEmpty ? "No tienes órdenes autorizadas." : "Órdenes disponibles: " + pilotOrders.prefix(10).map { "OT " + $0.folio + ", " + ($0.titulo ?? "") }.joined(separator: ". ")
+            }
+            guard let company = pilotCompanies.first(where: { $0.id == selectedCompany }),
+                  let order = pilotOrders.first(where: { $0.id == pilotOrderID }) else { return "Selecciona una OT autorizada primero." }
+            let label = company.nombre + ", OT " + order.folio + ", " + (order.titulo ?? "")
+            if current { return label }
+            if dictation { observationContext = label; return nil }
+            return nil
+        } catch {
+            guard !Task.isCancelled, pilotGeneration == generation else { return nil }
+            pilotOrders = []
+            pilotOrderID = nil
+            pilotStatus = "No se pudieron verificar permisos. Actualiza la sesión."
+            return "No pude verificar tus permisos. No se realizará ninguna operación."
+        }
+    }
+
+    @MainActor
     private func signInPilot() {
         guard authorized, pilotRequest == nil,
               let url = URL(string: pilotServer),
               url.scheme == "https",
               let host = url.host,
-              host.hasPrefix("rmsic-finanzas-app-"),
-              host.hasSuffix(".vercel.app"),
+              host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
               url.user == nil, url.password == nil, url.port == nil,
               url.query == nil, url.fragment == nil,
               url.path.isEmpty || url.path == "/" else {
@@ -426,11 +505,14 @@ final class BridgeVoiceLab: ObservableObject {
     private var routeMonitor: Task<Void, Never>?
     private var replyMonitor: Task<Void, Never>?
     private var continuous = false
+    private var commandTask: Task<Void, Never>?
+    private var commandHandler: (@MainActor (String) async -> String?)?
     private var conversationDeadline = Date.distantPast
 
-    func start(continuous: Bool = false, pauseMs: Int = 3500, dictation: Bool = false) {
+    func start(continuous: Bool = false, pauseMs: Int = 3500, dictation: Bool = false, commandHandler: (@MainActor (String) async -> String?)? = nil) {
         guard !busy else { return }
         self.continuous = continuous
+        self.commandHandler = commandHandler
         self.pauseMs = min(6000, max(1800, pauseMs))
         dictating = dictation
         observationParts = []
@@ -602,6 +684,24 @@ final class BridgeVoiceLab: ObservableObject {
             speakReply("Observación recibida. Texto conservado en esta prueba local.")
             return
         }
+        if let handler = commandHandler, !text.isEmpty,
+           !text.contains("finalizar conversacion"), !text.contains("terminar conversacion"), !text.contains("detener conversacion") {
+            busy = true
+            status = "Verificando comando"
+            let token = generation
+            commandTask = Task { @MainActor [weak self] in
+                let answer = await handler(text)
+                guard let self, !Task.isCancelled, self.generation == token else { return }
+                self.commandTask = nil
+                if let answer { self.speakReply(answer) }
+                else { self.finishLocalCommand(text) }
+            }
+            return
+        }
+        finishLocalCommand(text)
+    }
+
+    private func finishLocalCommand(_ text: String) {
         if text.contains("iniciar observacion") || text.contains("iniciar dictado") {
             dictating = true
             observationParts = []
@@ -666,6 +766,14 @@ final class BridgeVoiceLab: ObservableObject {
         }
     }
 
+    func clearPilotObservation() {
+        lastObservation = ""
+        observationParts = []
+        transcript = ""
+        reply = ""
+        commandHandler = nil
+    }
+
     func stopReply() {
         if replyMonitor != nil { cancel() }
         speaker.stopSpeaking(at: .immediate)
@@ -691,6 +799,8 @@ final class BridgeVoiceLab: ObservableObject {
 
     private func cleanup() {
         generation = UUID()
+        commandTask?.cancel()
+        commandTask = nil
         replyMonitor?.cancel()
         replyMonitor = nil
         timer?.cancel()
