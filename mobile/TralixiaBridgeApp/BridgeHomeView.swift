@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 import MWDATCore
 import Speech
@@ -42,6 +43,7 @@ struct BridgeHomeView: View {
     }
 
     @State private var continuous = true
+    @State private var handsFree = false
     @AppStorage("bridgePauseMs") private var pauseMs = 3500
     @StateObject private var voice = BridgeVoiceLab()
     @Environment(\.scenePhase) private var scenePhase
@@ -151,6 +153,10 @@ struct BridgeHomeView: View {
                     Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
                         .font(.footnote)
                     Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
+                    Toggle("Modo manos libres con pantalla bloqueada", isOn: $handsFree)
+                        .disabled(voice.busy || !authorized || pilotToken.isEmpty)
+                    Text("Permite escuchar en segundo plano durante una conversación autorizada. El micrófono permanece activo; finaliza la conversación cuando termines.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Picker("Ritmo de conversación", selection: $pauseMs) {
                         Text("Rápido (1,8 s)").tag(1800)
                         Text("Natural (3,5 s)").tag(3500)
@@ -195,9 +201,16 @@ struct BridgeHomeView: View {
             }
             .navigationTitle("Tralixia Bridge")
             .onChange(of: scenePhase) { _, phase in
-                if phase == .background { lockAccess() }
+                if phase == .background && !mayContinueInBackground { lockAccess() }
+                if phase == .active && authorizationUntil != nil && (!authorized || !registered || !bluetoothOutput) { lockAccess() }
             }
             .onDisappear { lockAccess() }
+            .onChange(of: voice.busy) { _, busy in
+                if !busy && scenePhase == .background { lockAccess() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+                if voice.busy { lockAccess() }
+            }
             .onChange(of: voice.transcript) { _, _ in
                 if authorized && voice.busy { lastActivity = Date() }
             }
@@ -241,8 +254,13 @@ struct BridgeHomeView: View {
         }
     }
 
+    private var mayContinueInBackground: Bool {
+        handsFree && continuous && authorized && registered && bluetoothOutput && !pilotToken.isEmpty && voice.busy
+    }
+
     @MainActor
     private func lockAccess() {
+        handsFree = false
         clearPilotContext()
         authenticationContext?.invalidate()
         authenticationContext = nil
@@ -256,6 +274,7 @@ struct BridgeHomeView: View {
 
     @MainActor
     private func clearPilotContext() {
+        handsFree = false
         pilotGeneration = UUID()
         pilotRequest?.cancel()
         pilotRequest = nil
@@ -273,7 +292,7 @@ struct BridgeHomeView: View {
 
     @MainActor
     private func handlePilotCommand(_ text: String) async -> String? {
-        guard authorized else { return "Acceso bloqueado." }
+        guard authorized, registered, bluetoothOutput, scenePhase != .background || mayContinueInBackground else { return "Acceso bloqueado." }
         let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
         let command = words.joined(separator: " ")
         let companySelect = command.contains("seleccionar empresa") || command.contains("seleccionar rmsic") || command.contains("seleccionar industrial") || command.contains("cambiar a")
@@ -757,11 +776,12 @@ final class BridgeVoiceLab: ObservableObject {
         reply = message
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playback, mode: .spokenAudio)
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
             try session.setActive(true)
             guard session.currentRoute.outputs.contains(where: { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }) else {
                 status = "Respuesta escrita: salida Bluetooth no disponible"
                 try? session.setActive(false, options: .notifyOthersOnDeactivation)
+                busy = false
                 return
             }
             let utterance = AVSpeechUtterance(string: reply)
