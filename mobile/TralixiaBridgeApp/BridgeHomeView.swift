@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import AVFoundation
 import MWDATCore
+import MWDATCamera
 import Speech
 import LocalAuthentication
 
@@ -48,6 +49,8 @@ struct BridgeHomeView: View {
     @State private var handsFree = false
     @AppStorage("bridgePauseMs") private var pauseMs = 3500
     @StateObject private var voice = BridgeVoiceLab()
+    @State private var photoPreview: UIImage?
+    @State private var photoBusy = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -197,6 +200,17 @@ struct BridgeHomeView: View {
                         Text(voice.reply).foregroundStyle(.secondary)
                     }
                 }
+                Section("Cámara Meta · prueba local") {
+                    Text("Captura solicitada expresamente. La imagen permanece en memoria; no se envía a ninguna OT.")
+                        .font(.footnote)
+                    Button(photoBusy ? "Capturando..." : "Tomar fotografía de prueba") {
+                        Task { pilotStatus = await capturePilotPhoto() }
+                    }.disabled(photoBusy || voice.busy || !authorized || !registered || !bluetoothOutput || pilotToken.isEmpty || pilotOrderID == nil)
+                    if authorized, let photoPreview {
+                        Image(uiImage: photoPreview).resizable().scaledToFit()
+                        Button("Descartar fotografía", role: .destructive) { self.photoPreview = nil }
+                    }
+                }
                 Section("Estado del piloto") {
                     Label("Cuenta Meta y modo desarrollador: configurados por el técnico", systemImage: "checkmark.shield")
                     Label("Registro de esta aplicación: consultar estado arriba", systemImage: "iphone")
@@ -278,6 +292,7 @@ struct BridgeHomeView: View {
 
     @MainActor
     private func clearPilotContext() {
+        photoPreview = nil
         handsFree = false
         pilotGeneration = UUID()
         pilotRequest?.cancel()
@@ -297,6 +312,56 @@ struct BridgeHomeView: View {
     }
 
     @MainActor
+    @MainActor private func capturePilotPhoto() async -> String {
+        guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty, pilotOrderID != nil, !photoBusy else { return "Selecciona una OT autorizada antes de capturar." }
+        guard scenePhase == .active else { return "Desbloquea el iPhone para esta primera prueba de cámara." }
+        photoBusy = true
+        photoPreview = nil
+        let generation = pilotGeneration
+        defer { photoBusy = false }
+        do {
+            let wearables = Wearables.shared
+            var permission = try await wearables.checkPermissionStatus(.camera)
+            if permission != .granted { permission = try await wearables.requestPermission(.camera) }
+            guard permission == .granted else { return "Permiso de cámara no concedido." }
+            guard authorized, pilotGeneration == generation, !Task.isCancelled else { return "Captura cancelada." }
+            let selector = AutoDeviceSelector(wearables: wearables)
+            let session = try wearables.createSession(deviceSelector: selector)
+            defer { session.stop() }
+            try session.start()
+            let deadline = Date().addingTimeInterval(20)
+            while session.state != .started {
+                guard Date() < deadline, authorized, pilotGeneration == generation, session.state != .stopped else { return "No se pudo iniciar la sesión de cámara." }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            guard let camera = try session.addCamera() else { return "Cámara no disponible." }
+            defer { camera.stop() }
+            let stream = camera.stream
+            let (images, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
+            let listener = stream.photoDataPublisher.listen { photo in continuation.yield(photo.data) }
+            defer { continuation.finish(); Task { await listener.cancel() } }
+            stream.start()
+            defer { stream.stop() }
+            let streamDeadline = Date().addingTimeInterval(20)
+            while stream.state != .streaming {
+                guard Date() < streamDeadline, authorized, pilotGeneration == generation else { return "No se pudo activar la cámara." }
+                try await Task.sleep(for: .milliseconds(150))
+            }
+            guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
+            guard stream.capturePhoto(format: .jpeg) else { return "Los lentes no aceptaron la captura." }
+            let timeout = Task { try? await Task.sleep(for: .seconds(20)); continuation.finish() }
+            defer { timeout.cancel() }
+            for await data in images {
+                guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, let image = UIImage(data: data) else { return "Fotografía no disponible." }
+                photoPreview = image
+                return "Fotografía recibida en el iPhone. Aún no está guardada en la OT."
+            }
+            return "No se recibió la fotografía."
+        } catch {
+            return "Prueba de cámara interrumpida: " + error.localizedDescription
+        }
+    }
+
     private func handlePilotCommand(_ text: String) async -> String? {
         guard authorized, registered, bluetoothOutput, scenePhase != .background || mayContinueInBackground else { return "Acceso bloqueado." }
         let normalized = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL")).lowercased()
@@ -307,6 +372,9 @@ struct BridgeHomeView: View {
             .replacingOccurrences(of: "o t", with: "ot")
             .replacingOccurrences(of: "r m s i c", with: "rmsic")
         let exact = command.hasPrefix("tralixia ") ? String(command.dropFirst(9)) : command
+        if command.hasPrefix("tralixia "), ["toma una fotografia", "tomar una fotografia", "toma una foto", "tomar foto"].contains(exact) {
+            return await capturePilotPhoto()
+        }
         if ["confirmar observacion", "confirmo observacion", "confirmar guardado", "guardar observacion"].contains(exact) {
             return await savePilotObservation()
         }
