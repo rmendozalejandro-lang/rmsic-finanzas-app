@@ -189,6 +189,7 @@ struct BridgeHomeView: View {
                     }
                     .disabled(!voice.busy)
                     Text(!authorized ? "Acceso bloqueado" : (voice.transcript.isEmpty ? "Sin texto reconocido" : voice.transcript))
+                    if authorized && !voice.lastCommand.isEmpty { Text("Último comando procesado: " + voice.lastCommand).font(.footnote) }
                     if authorized && !voice.reply.isEmpty {
                         Text(voice.reply).foregroundStyle(.secondary)
                     }
@@ -293,15 +294,27 @@ struct BridgeHomeView: View {
     @MainActor
     private func handlePilotCommand(_ text: String) async -> String? {
         guard authorized, registered, bluetoothOutput, scenePhase != .background || mayContinueInBackground else { return "Acceso bloqueado." }
-        let words = text.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-        let command = words.joined(separator: " ")
-        let companySelect = command.contains("seleccionar empresa") || command.contains("seleccionar rmsic") || command.contains("seleccionar industrial") || command.contains("cambiar a")
-        let companyList = command.contains("empresas") && !companySelect
-        let orderList = command.contains("ordenes de trabajo") || command.contains("ot disponibles") || command.contains("que ot tengo")
-        let orderSelect = command.contains("seleccionar ot") || command.contains("seleccionar orden") || command.contains("abrir ot")
-        let current = command.contains("en que ot") || command.contains("ot activa") || command.contains("orden activa")
+        let normalized = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL")).lowercased()
+        let tokens = normalized.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        var command = tokens.joined(separator: " ")
+        command = command.replacingOccurrences(of: "o t e", with: "ot")
+            .replacingOccurrences(of: "o te", with: "ot")
+            .replacingOccurrences(of: "o t", with: "ot")
+            .replacingOccurrences(of: "r m s i c", with: "rmsic")
+        let words = command.split(separator: " ").map(String.init)
+        let selection = words.contains(where: { ["seleccionar", "selecciona", "seleccione", "elige", "elegir", "abrir", "abre", "cambiar", "cambia"].contains($0) })
+        let orderMention = words.contains("ot") || words.contains("orden") || words.contains("ordenes")
+        let companyMention = words.contains("empresa") || words.contains("empresas") || words.contains("rmsic") || words.contains("industrial")
+        let orderSelect = selection && orderMention && !companyMention
+        let companySelect = selection && companyMention && !orderMention
+        let current = command.contains("en que ot") || command.contains("en que orden") || command.contains("ot activa") || command.contains("orden activa") || command.contains("ot estoy")
+        let companyList = words.contains("empresas") && !selection
+        let orderList = orderMention && !selection && !current && (words.contains("disponibles") || words.contains("tengo") || words.contains("listar") || words.contains("lista") || words.contains("ordenes"))
         let dictation = command.contains("iniciar observacion") || command.contains("iniciar dictado")
-        guard companyList || companySelect || orderList || orderSelect || current || dictation else { return nil }
+        guard companyList || companySelect || orderList || orderSelect || current || dictation else {
+            if selection || orderMention || companyMention { return "No pude interpretar la selección. Indica una empresa o el número de la orden de trabajo." }
+            return nil
+        }
         if pilotToken.isEmpty { return dictation ? nil : "Inicia sesión en el piloto antes de consultar empresas u órdenes." }
         guard pilotRequest == nil else { return "Hay una consulta en curso." }
         guard let url = URL(string: pilotServer), url.scheme == "https",
@@ -503,6 +516,7 @@ final class BridgeVoiceLab: ObservableObject {
     @Published private(set) var status = "Lista"
     @Published private(set) var inputName = "Sin captura"
     @Published private(set) var transcript = ""
+    @Published private(set) var lastCommand = ""
     @Published private(set) var reply = ""
     @Published private(set) var busy = false
     @Published private(set) var listening = false
@@ -734,6 +748,7 @@ final class BridgeVoiceLab: ObservableObject {
         }
         silentRetries = 0
         let wasDictating = dictating
+        if !wasDictating { lastCommand = transcript }
         if wasDictating { preserveObservation() }
         cleanup(keepAudio: true)
         if wasDictating {
@@ -822,6 +837,7 @@ final class BridgeVoiceLab: ObservableObject {
 
     func clearPilotObservation() {
         lastObservation = ""
+        lastCommand = ""
         observationParts = []
         transcript = ""
         reply = ""
