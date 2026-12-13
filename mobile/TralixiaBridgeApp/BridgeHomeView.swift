@@ -23,6 +23,8 @@ struct BridgeHomeView: View {
     @State private var securityStatus = "Bloqueado"
     @State private var authenticating = false
 
+    @State private var pilotEmail = "piloto@tralixia.example"
+    @State private var pilotPassword = ""
     @State private var pilotToken = ""
     @State private var pilotServer = ""
     @State private var pilotCompanies: [BridgeCompany] = []
@@ -83,11 +85,20 @@ struct BridgeHomeView: View {
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                             .keyboardType(.URL)
-                        SecureField("Token temporal de pruebas", text: $pilotToken)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                        Button("Consultar empresas") { loadPilotContext(company: nil) }
-                            .disabled(pilotToken.isEmpty || pilotRequest != nil)
+                            .disabled(!pilotToken.isEmpty || pilotRequest != nil)
+                        if pilotToken.isEmpty {
+                            TextField("Correo del piloto", text: $pilotEmail)
+                                .keyboardType(.emailAddress)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            SecureField("Contraseña del piloto", text: $pilotPassword)
+                                .textContentType(.password)
+                            Button("Iniciar sesión") { signInPilot() }
+                                .disabled(pilotEmail.isEmpty || pilotPassword.isEmpty || pilotRequest != nil)
+                        } else {
+                            Button("Actualizar empresas") { loadPilotContext(company: nil) }
+                                .disabled(pilotRequest != nil)
+                        }
                         Text(pilotStatus).font(.footnote)
                         ForEach(pilotCompanies) { company in
                             Button {
@@ -245,12 +256,69 @@ struct BridgeHomeView: View {
         pilotGeneration = UUID()
         pilotRequest?.cancel()
         pilotRequest = nil
+        pilotPassword = ""
         pilotToken = ""
         pilotCompanies = []
         pilotOrders = []
         pilotCompanyID = nil
         pilotOrderID = nil
         pilotStatus = "Sin sesión"
+    }
+
+    @MainActor
+    private func signInPilot() {
+        guard authorized, pilotRequest == nil,
+              let url = URL(string: pilotServer),
+              url.scheme == "https",
+              let host = url.host,
+              host.hasPrefix("rmsic-finanzas-app-"),
+              host.hasSuffix(".vercel.app"),
+              url.user == nil, url.password == nil, url.port == nil,
+              url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/" else {
+            pilotStatus = "Utiliza la URL HTTPS del despliegue Preview de RMSIC."
+            return
+        }
+        guard pilotEmail.lowercased() == "piloto@tralixia.example" else {
+            pilotStatus = "Utiliza solamente la cuenta ficticia del piloto."
+            return
+        }
+        let generation = UUID()
+        pilotGeneration = generation
+        let email = pilotEmail
+        let password = pilotPassword
+        pilotPassword = ""
+        pilotStatus = "Iniciando sesión..."
+        pilotRequest = Task { @MainActor in
+            defer { if pilotGeneration == generation { pilotRequest = nil } }
+            do {
+                var request = URLRequest(url: url.appendingPathComponent("api/bridge/login"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+                request.httpMethod = "POST"
+                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+                request.httpBody = try JSONEncoder().encode(["email": email, "password": password])
+                let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
+                defer { session.finishTasksAndInvalidate() }
+                let (data, response) = try await session.data(for: request)
+                guard let http = response as? HTTPURLResponse else { throw BridgeClientError.invalidResponse }
+                guard http.statusCode == 200 else {
+                    throw BridgeClientError.server(status: http.statusCode, message: "No se pudo iniciar sesión en el piloto. HTTP " + String(http.statusCode))
+                }
+                let login = try JSONDecoder().decode(PilotLoginReply.self, from: data)
+                guard !Task.isCancelled, authorized, pilotGeneration == generation else { return }
+                let client = try BridgeCompanyClient(baseURL: url, session: session)
+                let result = try await client.context(accessToken: login.access_token)
+                guard !Task.isCancelled, authorized, pilotGeneration == generation else { return }
+                pilotToken = login.access_token
+                pilotCompanies = result.empresas
+                pilotStatus = "Selecciona una empresa."
+                lastActivity = Date()
+            } catch {
+                guard !Task.isCancelled, pilotGeneration == generation else { return }
+                clearPilotContext()
+                pilotStatus = error.localizedDescription
+            }
+        }
     }
 
     @MainActor
@@ -274,7 +342,9 @@ struct BridgeHomeView: View {
         pilotRequest = Task { @MainActor in
             defer { if pilotGeneration == generation { pilotRequest = nil } }
             do {
-                let client = try BridgeCompanyClient(baseURL: url)
+                let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
+                defer { session.finishTasksAndInvalidate() }
+                let client = try BridgeCompanyClient(baseURL: url, session: session)
                 let result = try await client.context(accessToken: token, companyID: company)
                 guard !Task.isCancelled, authorized, pilotGeneration == generation else { return }
                 pilotCompanies = result.empresas
@@ -645,5 +715,13 @@ final class BridgeVoiceLab: ObservableObject {
         listening = false
         busy = false
         inputName = "Sin captura"
+    }
+}
+
+private struct PilotLoginReply: Decodable { let access_token: String }
+
+private final class PilotNoRedirect: NSObject, URLSessionTaskDelegate, Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 }
