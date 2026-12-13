@@ -446,8 +446,9 @@ struct BridgeHomeView: View {
             return "No hay una observación vinculada a esta OT."
         }
         guard !observationSubmitted else { return "La observación ya está guardada." }
+        let original = voice.originalObservation
         let text = voice.lastObservation.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, text.count <= 4000 else { return "No hay texto válido para guardar." }
+        guard !original.isEmpty, original.count <= 4000, !text.isEmpty, text.count <= 4000 else { return "No hay texto válido para guardar." }
         guard let url = URL(string: pilotServer), url.scheme == "https",
               url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
               url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
@@ -464,7 +465,7 @@ struct BridgeHomeView: View {
             request.httpMethod = "POST"
             request.setValue("Bearer " + pilotToken, forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(PilotObservationBody(id: binding.id, empresa_id: binding.empresa_id, ot_id: binding.ot_id, caso_id: binding.caso_id, sesion_id: binding.sesion_id, texto: text))
+            request.httpBody = try JSONEncoder().encode(PilotObservationBody(id: binding.id, empresa_id: binding.empresa_id, ot_id: binding.ot_id, caso_id: binding.caso_id, sesion_id: binding.sesion_id, texto: original, texto_depurado: text))
             let (data, response) = try await session.data(for: request)
             guard !Task.isCancelled, authorized, pilotGeneration == generation, observationBinding?.id == binding.id else { return "Confirmación interrumpida." }
             guard let http = response as? HTTPURLResponse, [200,201].contains(http.statusCode),
@@ -656,6 +657,7 @@ final class BridgeVoiceLab: ObservableObject {
         self.pauseMs = min(6000, max(1800, pauseMs))
         dictating = dictation
         observationParts = []
+        rawObservationParts = []
         dictationPartial = ""
         if dictation { lastObservation = "" }
         silentRetries = 0
@@ -841,7 +843,12 @@ final class BridgeVoiceLab: ObservableObject {
         dictationPartial = candidate
     }
 
+    private var rawObservationParts: [String] = []
+    var originalObservation: String { rawObservationParts.joined(separator: " ") }
+
     private func preserveObservation() {
+        let captured = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !captured.isEmpty { rawObservationParts.append(captured) }
         updateDictationDraft(transcript)
         let part = dictationPartial
         if !part.isEmpty { observationParts.append(part) }
@@ -927,6 +934,7 @@ final class BridgeVoiceLab: ObservableObject {
         if text.contains("iniciar observacion") || text.contains("iniciar dictado") {
             dictating = true
             observationParts = []
+        rawObservationParts = []
             dictationPartial = ""
             lastObservation = ""
             continuous = true
@@ -999,6 +1007,7 @@ final class BridgeVoiceLab: ObservableObject {
         lastObservation = ""
         dictationPartial = ""
         observationParts = []
+        rawObservationParts = []
     }
 
     func clearPilotObservation() {
@@ -1006,6 +1015,7 @@ final class BridgeVoiceLab: ObservableObject {
         dictationPartial = ""
         lastCommand = ""
         observationParts = []
+        rawObservationParts = []
         transcript = ""
         reply = ""
         commandHandler = nil
@@ -1114,6 +1124,7 @@ private struct PilotObservationBody: Encodable {
     let caso_id: UUID
     let sesion_id: UUID
     let texto: String
+    let texto_depurado: String
     let confirmado = true
 }
 private struct PilotObservationReceipt: Decodable {
