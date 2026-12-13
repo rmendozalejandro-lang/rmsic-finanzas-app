@@ -508,6 +508,9 @@ final class BridgeVoiceLab: ObservableObject {
     private var commandTask: Task<Void, Never>?
     private var commandHandler: (@MainActor (String) async -> String?)?
     private var conversationDeadline = Date.distantPast
+    private var silentRetries = 0
+    private var restartTask: Task<Void, Never>?
+    private var conversationLimit: TimeInterval { continuous ? 1800 : 120 }
 
     func start(continuous: Bool = false, pauseMs: Int = 3500, dictation: Bool = false, commandHandler: (@MainActor (String) async -> String?)? = nil) {
         guard !busy else { return }
@@ -516,7 +519,8 @@ final class BridgeVoiceLab: ObservableObject {
         self.pauseMs = min(6000, max(1800, pauseMs))
         dictating = dictation
         observationParts = []
-        conversationDeadline = Date().addingTimeInterval(dictation ? 300 : 120)
+        silentRetries = 0
+        conversationDeadline = Date().addingTimeInterval(dictation ? 300 : conversationLimit)
         stopReply()
         busy = true
         transcript = ""
@@ -560,7 +564,7 @@ final class BridgeVoiceLab: ObservableObject {
         sessionConfigured = true
         try session.setActive(true)
         guard let port = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else {
-            fail("No hay micrófono Bluetooth HFP disponible")
+            fail("Micrófono Bluetooth desconectado o no disponible")
             return
         }
         try session.setPreferredInput(port)
@@ -611,7 +615,11 @@ final class BridgeVoiceLab: ObservableObject {
                 } else if final {
                     self.finish()
                 } else if failed {
-                    self.fail("Reconocimiento interrumpido")
+                    if self.continuous && self.normalized(self.transcript).isEmpty {
+                        self.resumeAfterSilence()
+                    } else {
+                        self.fail("Reconocimiento interrumpido")
+                    }
                 }
             }
         }
@@ -671,16 +679,38 @@ final class BridgeVoiceLab: ObservableObject {
         do { try begin(token: generation) } catch { fail(error.localizedDescription) }
     }
 
+    private func resumeAfterSilence() {
+        guard continuous, !dictating, Date() < conversationDeadline else { fail("Tiempo máximo de conversación alcanzado"); return }
+        silentRetries = min(silentRetries + 1, 8)
+        cleanup()
+        busy = true
+        status = "En espera · reactivando escucha"
+        let token = generation
+        let delay = min(2000, 250 * silentRetries)
+        restartTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+            guard let self, self.generation == token, !Task.isCancelled else { return }
+            self.restartTask = nil
+            self.transcript = ""
+            do { try self.begin(token: token) } catch { self.fail(error.localizedDescription) }
+        }
+    }
+
     func finish() {
         guard listening else { return }
         let text = normalized(transcript)
+        if text.isEmpty && continuous && !dictating && Date() < conversationDeadline {
+            resumeAfterSilence()
+            return
+        }
+        silentRetries = 0
         let wasDictating = dictating
         if wasDictating { preserveObservation() }
         cleanup()
         if wasDictating {
             dictating = false
             continuous = true
-            conversationDeadline = Date().addingTimeInterval(120)
+            conversationDeadline = Date().addingTimeInterval(conversationLimit)
             speakReply("Observación recibida. Texto conservado en esta prueba local.")
             return
         }
@@ -799,6 +829,8 @@ final class BridgeVoiceLab: ObservableObject {
 
     private func cleanup() {
         generation = UUID()
+        restartTask?.cancel()
+        restartTask = nil
         commandTask?.cancel()
         commandTask = nil
         replyMonitor?.cancel()
