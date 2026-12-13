@@ -11,12 +11,12 @@ function reply(body: unknown, status = 200) {
 
 export async function GET(request: NextRequest) {
   // Explicit opt-in for an isolated test deployment only.
-  if (process.env.TRALIXIA_BRIDGE_PILOT !== 'true' || process.env.VERCEL_ENV === 'production') {
+  if (process.env.TRALIXIA_BRIDGE_PILOT !== 'true' || process.env.VERCEL_ENV !== 'preview') {
     return reply({ error: 'Piloto no habilitado.' }, 404)
   }
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL
-  const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY
-  if (!url || !key) return reply({ error: 'Configuración no disponible.' }, 503)
+  const url = process.env.BRIDGE_SUPABASE_URL
+  const key = process.env.BRIDGE_SUPABASE_PUBLISHABLE_KEY
+  if (url !== 'https://epxtdmmggsqwpcmlykoq.supabase.co' || !key?.startsWith('sb_publishable_')) return reply({ error: 'Configuración no disponible.' }, 503)
   const token = request.headers.get('authorization')?.match(/^Bearer ([^\s]+)$/i)?.[1]
   if (!token) return reply({ error: 'Sesión requerida.' }, 401)
   const db = createClient(url, key, {
