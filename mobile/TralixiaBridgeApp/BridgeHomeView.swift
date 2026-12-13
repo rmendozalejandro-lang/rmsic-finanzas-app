@@ -517,6 +517,7 @@ final class BridgeVoiceLab: ObservableObject {
     private var recognition: SFSpeechRecognitionTask?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var tapInstalled = false
+    private var captureGate = BridgeCaptureGate()
     private var sessionConfigured = false
     private var generation = UUID()
     private var timer: Task<Void, Never>?
@@ -579,14 +580,16 @@ final class BridgeVoiceLab: ObservableObject {
             return
         }
         let session = AVAudioSession.sharedInstance()
-        try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-        sessionConfigured = true
-        try session.setActive(true)
+        if !sessionConfigured {
+            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
+            try session.setActive(true)
+            sessionConfigured = true
+        }
         guard let port = session.availableInputs?.first(where: { $0.portType == .bluetoothHFP }) else {
             fail("Micrófono Bluetooth desconectado o no disponible")
             return
         }
-        try session.setPreferredInput(port)
+        if !session.currentRoute.inputs.contains(where: { $0.uid == port.uid }) { try session.setPreferredInput(port) }
         guard session.currentRoute.inputs.contains(where: { $0.uid == port.uid }) else {
             fail("iOS no seleccionó el micrófono Bluetooth. Intenta nuevamente.")
             return
@@ -603,12 +606,18 @@ final class BridgeVoiceLab: ObservableObject {
             fail("Formato de entrada no disponible")
             return
         }
-        node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
-            req.append(buffer)
+        captureGate.set(req)
+        if !tapInstalled {
+            let gate = captureGate
+            node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
+                gate.append(buffer)
+            }
+            tapInstalled = true
         }
-        tapInstalled = true
-        engine.prepare()
-        try engine.start()
+        if !engine.isRunning {
+            engine.prepare()
+            try engine.start()
+        }
         listening = true
         status = dictating ? "Dictando observación. Di finalizar observación" : "Escuchando por Bluetooth"
         recognition = recognizer.recognitionTask(with: req) { @Sendable [weak self] result, error in
@@ -688,8 +697,9 @@ final class BridgeVoiceLab: ObservableObject {
 
     private func rotateDictation() {
         preserveObservation()
-        cleanup()
+        cleanup(keepAudio: true)
         guard Date() < conversationDeadline else {
+            cleanup()
             dictating = false
             status = "Límite de dictado alcanzado. Texto local conservado"
             return
@@ -701,7 +711,7 @@ final class BridgeVoiceLab: ObservableObject {
     private func resumeAfterSilence() {
         guard continuous, !dictating, Date() < conversationDeadline else { fail("Tiempo máximo de conversación alcanzado"); return }
         silentRetries = min(silentRetries + 1, 8)
-        cleanup()
+        cleanup(keepAudio: true)
         busy = true
         status = "En espera · reactivando escucha"
         let token = generation
@@ -725,7 +735,7 @@ final class BridgeVoiceLab: ObservableObject {
         silentRetries = 0
         let wasDictating = dictating
         if wasDictating { preserveObservation() }
-        cleanup()
+        cleanup(keepAudio: true)
         if wasDictating {
             dictating = false
             continuous = true
@@ -761,6 +771,7 @@ final class BridgeVoiceLab: ObservableObject {
         }
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             continuous = false
+            cleanup()
             status = "Conversación finalizada: sin voz reconocida"
             return
         }
@@ -776,12 +787,9 @@ final class BridgeVoiceLab: ObservableObject {
         reply = message
         let session = AVAudioSession.sharedInstance()
         do {
-            try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.allowBluetoothHFP])
-            try session.setActive(true)
+            guard sessionConfigured, engine.isRunning else { fail("Sesión de audio interrumpida"); return }
             guard session.currentRoute.outputs.contains(where: { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }) else {
-                status = "Respuesta escrita: salida Bluetooth no disponible"
-                try? session.setActive(false, options: .notifyOthersOnDeactivation)
-                busy = false
+                fail("Salida Bluetooth desconectada")
                 return
             }
             let utterance = AVSpeechUtterance(string: reply)
@@ -800,9 +808,8 @@ final class BridgeVoiceLab: ObservableObject {
                 do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
                 guard self.generation == token else { return }
                 self.replyMonitor = nil
-                try? session.setActive(false, options: .notifyOthersOnDeactivation)
                 guard self.continuous, Date() < self.conversationDeadline else {
-                    self.busy = false
+                    self.cleanup()
                     self.status = "Conversación finalizada"
                     return
                 }
@@ -810,9 +817,6 @@ final class BridgeVoiceLab: ObservableObject {
                 self.status = "Reactivando escucha Bluetooth"
                 do { try self.begin(token: token) } catch { self.fail(error.localizedDescription) }
             }
-        } catch {
-            busy = false
-            status = "Respuesta escrita: audio no disponible"
         }
     }
 
@@ -847,7 +851,7 @@ final class BridgeVoiceLab: ObservableObject {
         status = message
     }
 
-    private func cleanup() {
+    private func cleanup(keepAudio: Bool = false) {
         generation = UUID()
         restartTask?.cancel()
         restartTask = nil
@@ -861,22 +865,46 @@ final class BridgeVoiceLab: ObservableObject {
         endpointTimer = nil
         routeMonitor?.cancel()
         routeMonitor = nil
-        engine.stop()
-        if tapInstalled {
-            engine.inputNode.removeTap(onBus: 0)
-            tapInstalled = false
+        captureGate.set(nil)
+        if !keepAudio {
+            engine.stop()
+            if tapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
         }
         request?.endAudio()
         recognition?.cancel()
         recognition = nil
         request = nil
-        if sessionConfigured {
+        if sessionConfigured && !keepAudio {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             sessionConfigured = false
         }
         listening = false
-        busy = false
-        inputName = "Sin captura"
+        if !keepAudio {
+            busy = false
+            inputName = "Sin captura"
+        }
+    }
+}
+
+// The real-time tap remains installed across turns. Audio is discarded while
+// the assistant is speaking or processing; only the current ASR request gets buffers.
+private final class BridgeCaptureGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+
+    func set(_ value: SFSpeechAudioBufferRecognitionRequest?) {
+        lock.lock()
+        defer { lock.unlock() }
+        request = value
+    }
+
+    func append(_ buffer: AVAudioPCMBuffer) {
+        lock.lock()
+        defer { lock.unlock() }
+        request?.append(buffer)
     }
 }
 
