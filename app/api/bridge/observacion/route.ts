@@ -29,6 +29,9 @@ export async function POST(request: NextRequest) {
   if (![id, empresa_id, ot_id, caso_id, sesion_id].every(v => typeof v === 'string' && uuid.test(v))) return reply({ error: 'Contexto inválido.' }, 400)
   const texto = typeof body.texto === 'string' ? body.texto.trim() : ''
   if (!texto || Array.from(texto).length > 4000) return reply({ error: 'Observación inválida.' }, 400)
+  const depurado = body.texto_depurado === undefined ? null : typeof body.texto_depurado === 'string' ? body.texto_depurado.trim() : ''
+  if (depurado !== null && (!depurado || Array.from(depurado).length > 4000)) return reply({ error: 'Texto depurado inválido.' }, 400)
+  // Final report approval is a distinct workflow; never mark it validated here.
   const [membership, company, modules] = await Promise.all([
     db.from('usuario_empresas').select('rol').eq('usuario_id', user.id).eq('empresa_id', empresa_id).eq('activo', true).maybeSingle(),
     db.from('empresas').select('id').eq('id', empresa_id).eq('activa', true).maybeSingle(),
@@ -44,16 +47,16 @@ export async function POST(request: NextRequest) {
   ])
   if (order.error || link.error) return reply({ error: 'No se pudo verificar la OT.' }, 503)
   if (!order.data || !link.data) return reply({ error: 'OT o caso no autorizado.' }, 403)
-  const columns = 'id,empresa_id,caso_id,sesion_id,tipo_evento,texto_original,autor_usuario_id,ocurrido_at'
+  const columns = 'id,empresa_id,caso_id,sesion_id,tipo_evento,texto_original,texto_depurado,autor_usuario_id,ocurrido_at'
   const read = () => db.from('asistente_eventos').select(columns).eq('id', id).maybeSingle()
-  const matches = (row: any) => row && row.id === id.toLowerCase() && row.empresa_id === empresa_id.toLowerCase() && row.caso_id === caso_id.toLowerCase() && row.sesion_id === sesion_id.toLowerCase() && row.autor_usuario_id === user.id && row.tipo_evento === 'observacion' && row.texto_original === texto
+  const matches = (row: any) => row && row.id === id.toLowerCase() && row.empresa_id === empresa_id.toLowerCase() && row.caso_id === caso_id.toLowerCase() && row.sesion_id === sesion_id.toLowerCase() && row.autor_usuario_id === user.id && row.tipo_evento === 'observacion' && row.texto_original === texto && row.texto_depurado === depurado
   const existing = await read()
   if (existing.error) return reply({ error: 'No se pudo verificar el registro.' }, 503)
   if (existing.data) return matches(existing.data) ? reply({ guardado: true, id: existing.data.id, ocurrido_at: existing.data.ocurrido_at }) : reply({ error: 'Conflicto de identificador.' }, 409)
   const active = await db.from('asistente_sesiones').select('id').eq('id', sesion_id).eq('caso_id', caso_id).eq('empresa_id', empresa_id).eq('estado', 'en_curso').maybeSingle()
   if (active.error) return reply({ error: 'No se pudo verificar la sesión.' }, 503)
   if (!active.data) return reply({ error: 'La sesión técnica ya no está activa.' }, 409)
-  const saved = await db.from('asistente_eventos').insert({ id, empresa_id, caso_id, sesion_id, tipo_evento: 'observacion', texto_original: texto }).select(columns).single()
+  const saved = await db.from('asistente_eventos').insert({ id, empresa_id, caso_id, sesion_id, tipo_evento: 'observacion', texto_original: texto, texto_depurado: depurado }).select(columns).single()
   if (!saved.error && matches(saved.data)) return reply({ guardado: true, id: saved.data.id, ocurrido_at: saved.data.ocurrido_at }, 201)
   if (saved.error?.code === '23505') {
     const retry = await read()
