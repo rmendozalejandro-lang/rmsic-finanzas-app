@@ -55,57 +55,12 @@ jobs:
 
       - name: Inspect Meta SDK camera interfaces
         run: |
-          set -euo pipefail
           ROOT="$RUNNER_TEMP/tralixia-ios/SourcePackages"
-          find "$ROOT" -type f -name '*.swiftinterface' | grep -E '/MWDAT(Camera|Core)\.framework/' | grep -E 'arm64-apple-ios\.swiftinterface
-        run: |
-          set -euo pipefail
-          PLIST="$RUNNER_TEMP/tralixia-ios/Build/Products/Debug-iphoneos/TralixiaBridge.app/Info.plist"
-          /usr/bin/plutil -lint "$PLIST"
-          for key in CFBundleIdentifier CFBundleExecutable CFBundleName CFBundlePackageType CFBundleVersion CFBundleShortVersionString; do
-            value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$PLIST")"
-            test -n "$value"
-            case "$value" in *'$('* ) echo "Unexpanded build setting: $key"; exit 1;; esac
-          done
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "cl.rmsic.tralixiabridge"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$PLIST")" = "APPL"
-          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
-          test -f "$(dirname "$PLIST")/$EXECUTABLE"
-          for key in NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription; do
-            test -n "$(/usr/libexec/PlistBuddy -c "Print :$key" "$PLIST")"
-          done
-          test "$(/usr/libexec/PlistBuddy -c 'Print :MWDAT:AppLinkURLScheme' "$PLIST")" = "tralixiabridge://"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$PLIST")" = "tralixiabridge"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")" = "1.0.1"
-      - name: Package unsigned iOS app for local signing
-        run: |
-          set -euo pipefail
-          APP="$RUNNER_TEMP/tralixia-ios/Build/Products/Debug-iphoneos/TralixiaBridge.app"
-          test -d "$APP"
-          mkdir -p "$RUNNER_TEMP/tralixia-package/Payload"
-          ditto "$APP" "$RUNNER_TEMP/tralixia-package/Payload/TralixiaBridge.app"
-          cd "$RUNNER_TEMP/tralixia-package"
-          /usr/bin/zip -qry "$RUNNER_TEMP/TralixiaBridge-unsigned.ipa" Payload
-          /usr/bin/unzip -t "$RUNNER_TEMP/TralixiaBridge-unsigned.ipa"
-      - name: Upload unsigned IPA (not installable until signed)
-        uses: actions/upload-artifact@v4
-        with:
-          name: TralixiaBridge-unsigned
-          path: ${{ runner.temp }}/TralixiaBridge-unsigned.ipa
-          if-no-files-found: error
-          retention-days: 7
-
-      - name: Save compilation log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: tralixia-ios-build-log
-          path: ${{ runner.temp }}/tralixia-ios-build.log
-          if-no-files-found: ignore
- | while IFS= read -r file; do
-            echo "=== $(basename "$(dirname "$(dirname "$file")")") ==="
+          find "$ROOT" -type f -name '*.swiftinterface' | grep -E '/MWDAT(Camera|Core)\.framework/' | grep -E 'arm64-apple-ios\.swiftinterface$' | while IFS= read -r file; do
+            echo "=== $file ==="
             grep -E 'public |open ' "$file" | grep -Ei 'camera|photo|stream|session|permission|deviceSelector|capture|listener' || true
           done
+          echo "SDK interface inspection finished"
 
       - name: Verify compiled privacy and Meta configuration
         run: |
