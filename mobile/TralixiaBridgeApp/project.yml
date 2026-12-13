@@ -25,6 +25,8 @@ targets:
     dependencies:
       - package: meta-wearables-dat-ios
         product: MWDATCore
+      - package: meta-wearables-dat-ios
+        product: MWDATCamera
     settings:
       base:
         INFOPLIST_FILE: Info.plist
@@ -33,4 +35,4 @@ targets:
 packages:
   meta-wearables-dat-ios:
     url: https://github.com/meta/meta-wearables-dat-ios
-    version: 1.1.1
+    exactVersion: 1.1.1
