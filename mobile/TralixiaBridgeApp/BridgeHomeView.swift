@@ -650,8 +650,7 @@ final class BridgeVoiceLab: ObservableObject {
                 }
                 if self.dictating {
                     let normalized = self.normalized(self.transcript)
-                    let content = self.observationContent(self.transcript)
-                    if !content.isEmpty { self.dictationPartial = content }
+                    self.updateDictationDraft(self.transcript)
                     if self.isStopCommand(self.transcript, target: "conversacion") {
                         self.cancel()
                     } else if self.isStopCommand(self.transcript, target: "observacion") || normalized.hasSuffix("finalizar observacion") || normalized.hasSuffix("terminar observacion") {
@@ -696,12 +695,12 @@ final class BridgeVoiceLab: ObservableObject {
     // Use the latest partial text; the hard capture limit remains a fallback.
     private func scheduleEndpoint(token: UUID) {
         endpointTimer?.cancel()
-        guard !dictating, !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         endpointTimer = Task { [weak self] in
             guard let self else { return }
             do { try await Task.sleep(for: .milliseconds(self.pauseMs)) } catch { return }
             guard self.generation == token, self.listening else { return }
-            self.finish()
+            if self.dictating { self.rotateDictation() } else { self.finish() }
         }
     }
 
@@ -718,13 +717,25 @@ final class BridgeVoiceLab: ObservableObject {
     }
 
     private func observationContent(_ raw: String) -> String {
-        raw.replacingOccurrences(of: #"\b(?:finalizar|finaliza|finalice|terminar|termina|termine|detener|det[eé]n|detenga|cerrar|cierra|cierre)\s+(?:la\s+)?observaci[oó]n[\s.!?,;:]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        raw.replacingOccurrences(of: #"\b(?:tralixia[\s,.:]+)?(?:finalizar|finaliza|finalice|terminar|termina|termine|detener|det[eé]n|detenga|cerrar|cierra|cierre)\s+(?:la\s+)?observaci[oó]n[\s.!?,;:]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
 
+    private func updateDictationDraft(_ raw: String) {
+        let candidate = observationContent(raw)
+        let key = normalized(candidate)
+        let control = key.replacingOccurrences(of: #"^tralixia[\s,.:]*"#, with: "", options: .regularExpression)
+        let prefixes = ["finaliza", "finalizar", "finalice", "termina", "terminar", "termine", "deten", "detener", "detenga", "cierra", "cerrar", "cierre"]
+        if key.isEmpty || control.isEmpty || prefixes.contains(where: { control == $0 || control == $0 + " la" || control == $0 + " el" }) ||
+            isStopCommand(raw, target: "conversacion") || isStopCommand(raw, target: "observacion") { return }
+        if !dictationPartial.isEmpty && key.count < normalized(dictationPartial).count &&
+            !key.hasPrefix(normalized(dictationPartial)) { return }
+        dictationPartial = candidate
+    }
+
     private func preserveObservation() {
-        let content = observationContent(transcript)
-        let part = content.isEmpty ? dictationPartial : content
+        updateDictationDraft(transcript)
+        let part = dictationPartial
         if !part.isEmpty { observationParts.append(part) }
         lastObservation = observationParts.joined(separator: " ")
         dictationPartial = ""
@@ -820,9 +831,19 @@ final class BridgeVoiceLab: ObservableObject {
         }
         let end = isStopCommand(text, target: "conversacion")
         if end { continuous = false }
-        speakReply(end ? "Conversación finalizada." : text.contains("escuchas") || text.contains("disponible")
-            ? "Sí, te escucho. Tralixia está disponible para la prueba."
-            : "Recibí tu instrucción. Esta es una prueba de voz, sin operaciones reales.")
+        if end { speakReply("Conversación finalizada."); return }
+        if text.contains("escuchas") { speakReply("Sí, te escucho."); return }
+        if normalized(text).hasPrefix("tralixia") {
+            speakReply("No entendí la instrucción. ¿Puedes repetirla?")
+            return
+        }
+        // Ignore unrecognized ambient speech without playing a generic answer.
+        if continuous && Date() < conversationDeadline {
+            resumeAfterSilence()
+        } else {
+            cleanup()
+            status = "Sin comando reconocido"
+        }
     }
 
     private func speakReply(_ message: String) {
