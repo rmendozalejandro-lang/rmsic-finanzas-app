@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
   if (!saved.error && matches(saved.data)) return reply({ guardado: true, id: saved.data.id, ocurrido_at: saved.data.ocurrido_at }, 201)
   if (saved.error?.code === '23505') {
     const retry = await read()
-    if (!retry.error && matches(retry.data)) return reply({ guardado: true, id: retry.data.id, ocurrido_at: retry.data.ocurrido_at })
+    if (!retry.error && retry.data && matches(retry.data)) return reply({ guardado: true, id: retry.data.id, ocurrido_at: retry.data.ocurrido_at })
     return reply({ error: 'Conflicto de identificador.' }, 409)
   }
   return reply({ error: 'No se pudo confirmar el guardado.' }, 503)
