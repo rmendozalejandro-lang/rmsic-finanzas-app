@@ -311,7 +311,6 @@ struct BridgeHomeView: View {
         pilotStatus = "Sin sesión"
     }
 
-    @MainActor
     @MainActor private func capturePilotPhoto() async -> String {
         guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty, pilotOrderID != nil, !photoBusy else { return "Selecciona una OT autorizada antes de capturar." }
         guard scenePhase == .active else { return "Desbloquea el iPhone para esta primera prueba de cámara." }
@@ -362,7 +361,7 @@ struct BridgeHomeView: View {
         }
     }
 
-    private func handlePilotCommand(_ text: String) async -> String? {
+    @MainActor private func handlePilotCommand(_ text: String) async -> String? {
         guard authorized, registered, bluetoothOutput, scenePhase != .background || mayContinueInBackground else { return "Acceso bloqueado." }
         let normalized = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL")).lowercased()
         let tokens = normalized.components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
