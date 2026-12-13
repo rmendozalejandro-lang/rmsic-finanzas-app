@@ -652,7 +652,9 @@ final class BridgeVoiceLab: ObservableObject {
                     let normalized = self.normalized(self.transcript)
                     let content = self.observationContent(self.transcript)
                     if !content.isEmpty { self.dictationPartial = content }
-                    if normalized.hasSuffix("finalizar observacion") || normalized.hasSuffix("terminar observacion") {
+                    if self.isStopCommand(self.transcript, target: "conversacion") {
+                        self.cancel()
+                    } else if self.isStopCommand(self.transcript, target: "observacion") || normalized.hasSuffix("finalizar observacion") || normalized.hasSuffix("terminar observacion") {
                         self.finish()
                     } else if final {
                         self.rotateDictation()
@@ -708,8 +710,15 @@ final class BridgeVoiceLab: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
 
+    private func isStopCommand(_ raw: String, target: String) -> Bool {
+        let words = normalized(raw).components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let command = words.filter { !["tralixia", "por", "favor", "la", "el"].contains($0) }.joined(separator: " ")
+        let verbs = ["finalizar", "finaliza", "finalice", "terminar", "termina", "termine", "detener", "deten", "detenga", "cerrar", "cierra", "cierre"]
+        return verbs.contains { command == $0 + " " + target }
+    }
+
     private func observationContent(_ raw: String) -> String {
-        raw.replacingOccurrences(of: #"\b(?:finalizar|terminar)\s+observaci[oó]n[\s.!?,;:]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        raw.replacingOccurrences(of: #"\b(?:finalizar|finaliza|finalice|terminar|termina|termine|detener|det[eé]n|detenga|cerrar|cierra|cierre)\s+(?:la\s+)?observaci[oó]n[\s.!?,;:]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
 
@@ -771,8 +780,12 @@ final class BridgeVoiceLab: ObservableObject {
             speakReply(lastObservation.isEmpty ? "No se capturó contenido técnico. Inicia otra observación e intenta nuevamente." : "Observación recibida. Texto conservado en esta prueba local.")
             return
         }
-        if let handler = commandHandler, !text.isEmpty,
-           !text.contains("finalizar conversacion"), !text.contains("terminar conversacion"), !text.contains("detener conversacion") {
+        if isStopCommand(text, target: "conversacion") {
+            continuous = false
+            speakReply("Conversación finalizada.")
+            return
+        }
+        if let handler = commandHandler, !text.isEmpty {
             busy = true
             status = "Verificando comando"
             let token = generation
@@ -805,7 +818,7 @@ final class BridgeVoiceLab: ObservableObject {
             status = "Conversación finalizada: sin voz reconocida"
             return
         }
-        let end = text.contains("finalizar conversacion") || text.contains("terminar conversacion") || text.contains("detener conversacion")
+        let end = isStopCommand(text, target: "conversacion")
         if end { continuous = false }
         speakReply(end ? "Conversación finalizada." : text.contains("escuchas") || text.contains("disponible")
             ? "Sí, te escucho. Tralixia está disponible para la prueba."
