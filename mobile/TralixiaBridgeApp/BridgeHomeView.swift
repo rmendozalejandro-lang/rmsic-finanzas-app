@@ -312,7 +312,10 @@ struct BridgeHomeView: View {
         let companyList = words.contains("empresas") && !selection
         let orderList = orderMention && !selection && !current && (words.contains("disponibles") || words.contains("tengo") || words.contains("listar") || words.contains("lista") || words.contains("ordenes"))
         let dictation = command.contains("iniciar observacion") || command.contains("iniciar dictado")
-        guard companyList || companySelect || orderList || orderSelect || current || dictation else {
+        let vivaSession = command.contains("sesion tecnica") || command.contains("sesion activa") || command.contains("cuanto tiempo llevamos")
+        let vivaEvents = !dictation && (command.contains("observaciones") || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos"))
+        let vivaQuery = !selection && !companyList && (vivaSession || vivaEvents || command.contains("contexto tecnico") || command.contains("ot viva"))
+        guard companyList || companySelect || orderList || orderSelect || current || dictation || vivaQuery else {
             if selection || orderMention || companyMention { return "No pude interpretar la selección. Indica una empresa o el número de la orden de trabajo." }
             return nil
         }
@@ -360,12 +363,39 @@ struct BridgeHomeView: View {
                 pilotOrderID = order.id
                 return "Seleccionada OT " + order.folio + ", " + (order.titulo ?? "")
             }
-            if orderList {
+            if orderList && !vivaQuery {
                 return pilotOrders.isEmpty ? "No tienes órdenes autorizadas." : "Órdenes disponibles: " + pilotOrders.prefix(10).map { "OT " + $0.folio + ", " + ($0.titulo ?? "") }.joined(separator: ". ")
             }
             guard let company = pilotCompanies.first(where: { $0.id == selectedCompany }),
                   let order = pilotOrders.first(where: { $0.id == pilotOrderID }) else { return "Selecciona una OT autorizada primero." }
             let label = company.nombre + ", OT " + order.folio + ", " + (order.titulo ?? "")
+            if vivaQuery {
+                let detail = try await client.context(accessToken: pilotToken, companyID: company.id, orderID: order.id)
+                guard !Task.isCancelled, authorized, pilotGeneration == generation, pilotCompanyID == company.id, pilotOrderID == order.id else { return nil }
+                guard let viva = detail.viva, let technicalCase = viva.caso else { return "Esta orden no tiene un caso de OT Viva en el piloto." }
+                var answer = "OT " + order.folio + ". " + technicalCase.titulo + ". "
+                if let activeSession = viva.sesion {
+                    let formatter = ISO8601DateFormatter()
+                    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                    var start = formatter.date(from: activeSession.iniciado_at)
+                    if start == nil {
+                        formatter.formatOptions = [.withInternetDateTime]
+                        start = formatter.date(from: activeSession.iniciado_at)
+                    }
+                    answer += "Hay una sesión técnica activa. "
+                    if let start {
+                        let minutes = max(0, Int(Date().timeIntervalSince(start) / 60))
+                        answer += "Tiempo transcurrido desde su inicio: " + String(minutes / 60) + " horas y " + String(minutes % 60) + " minutos. "
+                    }
+                } else { answer += "No hay una sesión técnica activa. " }
+                if vivaEvents || !vivaSession {
+                    if viva.eventos.isEmpty { answer += "No hay antecedentes registrados." }
+                    else {
+                        answer += "Antecedentes recientes: " + viva.eventos.prefix(3).map { String($0.texto_original.prefix(400)) }.joined(separator: ". ")
+                    }
+                }
+                return answer
+            }
             if current { return label }
             if dictation { observationContext = label; return nil }
             return nil
