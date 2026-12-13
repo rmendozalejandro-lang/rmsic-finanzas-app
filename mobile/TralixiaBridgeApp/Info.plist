@@ -61,6 +61,10 @@
         <string>bluetooth-central</string>
         <string>bluetooth-peripheral</string>
     </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Tralixia Bridge utiliza la red local de los lentes autorizados para recibir fotografías solicitadas por el técnico.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_bonjour._tcp</string></array>
     <key>NSFaceIDUsageDescription</key>
     <string>Tralixia Bridge verifica tu identidad antes de habilitar la asistencia por voz.</string>
     <key>NSMicrophoneUsageDescription</key>
