@@ -717,7 +717,7 @@ final class BridgeVoiceLab: ObservableObject {
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
-        req.contextualStrings = ["Tralixia", "RMSIC", "OT Viva", "Mespack", "Finalizar conversación", "Iniciar observación técnica", "Finalizar observación"]
+        req.contextualStrings = ["Tralixia", "RMSIC", "OT Viva", "Mespack", "Finalizar conversación", "Iniciar observación técnica", "Finalizar observación", "Confirmar observación", "Descartar observación", "Orden de trabajo", "Contexto técnico", "Antecedentes", "Rodamiento", "Acople"]
         request = req
         let node = engine.inputNode
         let format = node.outputFormat(forBus: 0)
@@ -754,7 +754,7 @@ final class BridgeVoiceLab: ObservableObject {
                     self.updateDictationDraft(self.transcript)
                     if self.isStopCommand(self.transcript, target: "conversacion") {
                         self.cancel()
-                    } else if self.isStopCommand(self.transcript, target: "observacion") || normalized.hasSuffix("finalizar observacion") || normalized.hasSuffix("terminar observacion") {
+                    } else if self.isStopCommand(self.transcript, target: "observacion") || self.hasObservationStopSuffix(normalized) {
                         self.finish()
                     } else if final {
                         self.rotateDictation()
@@ -817,8 +817,14 @@ final class BridgeVoiceLab: ObservableObject {
         return verbs.contains { command == $0 + " " + target }
     }
 
+    private let observationStopPattern = #"\b(?:tralixia[\s,.:]+)?(?:finalizar|finaliza|finalice|terminar|termina|termine|detener|det[eé]n|detenga|cerrar|cierra|cierre)[\s,.:]+(?:la\s+)?observaci[oó]n(?:\s+t[eé]cnica)?(?:[\s,]+por\s+favor)?(?:[\s,.:]+observa(?:ci[oó]n)?)?[\s.!?,;:]*$"#
+
+    private func hasObservationStopSuffix(_ raw: String) -> Bool {
+        raw.range(of: observationStopPattern, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
     private func observationContent(_ raw: String) -> String {
-        raw.replacingOccurrences(of: #"\b(?:tralixia[\s,.:]+)?(?:finalizar|finaliza|finalice|terminar|termina|termine|detener|det[eé]n|detenga|cerrar|cierra|cierre)\s+(?:la\s+)?observaci[oó]n(?:\s+t[eé]cnica)?(?:[\s,]+por\s+favor)?[\s.!?,;:]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        raw.replacingOccurrences(of: observationStopPattern, with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
 
@@ -829,6 +835,7 @@ final class BridgeVoiceLab: ObservableObject {
         let prefixes = ["finaliza", "finalizar", "finalice", "termina", "terminar", "termine", "deten", "detener", "detenga", "cierra", "cerrar", "cierre"]
         if key.isEmpty || control.isEmpty || prefixes.contains(where: { control == $0 || control == $0 + " la" || control == $0 + " el" }) ||
             isStopCommand(raw, target: "conversacion") || isStopCommand(raw, target: "observacion") { return }
+        if hasObservationStopSuffix(raw) { dictationPartial = candidate; return }
         if !dictationPartial.isEmpty && key.count < normalized(dictationPartial).count &&
             !key.hasPrefix(normalized(dictationPartial)) { return }
         dictationPartial = candidate
@@ -863,7 +870,7 @@ final class BridgeVoiceLab: ObservableObject {
         busy = true
         status = "En espera · reactivando escucha"
         let token = generation
-        let delay = min(2000, 250 * silentRetries)
+        let delay = min(1000, 100 * silentRetries)
         restartTask = Task { @MainActor [weak self] in
             do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
             guard let self, self.generation == token, !Task.isCancelled else { return }
@@ -902,7 +909,10 @@ final class BridgeVoiceLab: ObservableObject {
             status = "Verificando comando"
             let token = generation
             commandTask = Task { @MainActor [weak self] in
+                let started = ContinuousClock.now
                 let answer = await handler(text)
+                let elapsed = started.duration(to: .now)
+                print("Bridge command processing duration: \(elapsed)")
                 guard let self, !Task.isCancelled, self.generation == token else { return }
                 self.commandTask = nil
                 if let answer { self.speakReply(answer) }
@@ -970,7 +980,7 @@ final class BridgeVoiceLab: ObservableObject {
                     guard AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }) else { self.cancel(); self.status = "Salida Bluetooth desconectada"; return }
                     do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
                 }
-                do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
                 guard self.generation == token else { return }
                 self.replyMonitor = nil
                 guard self.continuous, Date() < self.conversationDeadline else {
