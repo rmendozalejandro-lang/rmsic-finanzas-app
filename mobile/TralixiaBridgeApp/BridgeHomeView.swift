@@ -23,6 +23,16 @@ struct BridgeHomeView: View {
     @State private var securityStatus = "Bloqueado"
     @State private var authenticating = false
 
+    @State private var pilotToken = ""
+    @State private var pilotServer = ""
+    @State private var pilotCompanies: [BridgeCompany] = []
+    @State private var pilotOrders: [BridgeOrder] = []
+    @State private var pilotCompanyID: UUID? = nil
+    @State private var pilotOrderID: UUID? = nil
+    @State private var pilotStatus = "Sin sesión"
+    @State private var pilotRequest: Task<Void, Never>? = nil
+    @State private var pilotGeneration = UUID()
+
     private var authorized: Bool {
         guard let expiry = authorizationUntil else { return false }
         return Date() < expiry && Date().timeIntervalSince(lastActivity) < 1800
@@ -64,6 +74,48 @@ struct BridgeHomeView: View {
                         .disabled(!authorized && !authenticating)
                     Text("La biometría protege esta prueba local. Todavía no inicia sesión en Tralixia. Se requiere salida Bluetooth activa.")
                         .font(.footnote).foregroundStyle(.secondary)
+                }
+                Section("Empresa y OT · Piloto") {
+                    if authorized {
+                        Text("Solo lectura. Utiliza exclusivamente el despliegue de pruebas.")
+                            .font(.footnote)
+                        TextField("URL HTTPS de vista previa", text: $pilotServer)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .keyboardType(.URL)
+                        SecureField("Token temporal de pruebas", text: $pilotToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("Consultar empresas") { loadPilotContext(company: nil) }
+                            .disabled(pilotToken.isEmpty || pilotRequest != nil)
+                        Text(pilotStatus).font(.footnote)
+                        ForEach(pilotCompanies) { company in
+                            Button {
+                                loadPilotContext(company: company.id)
+                            } label: {
+                                HStack {
+                                    Text(company.nombre)
+                                    Spacer()
+                                    if pilotCompanyID == company.id { Image(systemName: "checkmark") }
+                                }
+                            }.disabled(pilotRequest != nil)
+                        }
+                        ForEach(pilotOrders) { order in
+                            Button {
+                                pilotOrderID = order.id
+                                lastActivity = Date()
+                            } label: {
+                                HStack {
+                                    Text("OT " + order.folio + " · " + (order.titulo ?? ""))
+                                    Spacer()
+                                    if pilotOrderID == order.id { Image(systemName: "checkmark") }
+                                }
+                            }
+                        }
+                        Button("Cerrar sesión piloto", role: .destructive) { clearPilotContext() }
+                    } else {
+                        Text("Autoriza con Face ID para acceder al piloto.")
+                    }
                 }
                 Section("Comprobación de audio") {
                     Text("Esta prueba usa la voz local del iPhone; no consulta OT Viva ni activa el micrófono de los lentes.")
@@ -177,6 +229,7 @@ struct BridgeHomeView: View {
 
     @MainActor
     private func lockAccess() {
+        clearPilotContext()
         authenticationContext?.invalidate()
         authenticationContext = nil
         authenticating = false
@@ -185,6 +238,56 @@ struct BridgeHomeView: View {
         voice.cancel()
         voice.stopReply()
         speech.stopSpeaking(at: .immediate)
+    }
+
+    @MainActor
+    private func clearPilotContext() {
+        pilotGeneration = UUID()
+        pilotRequest?.cancel()
+        pilotRequest = nil
+        pilotToken = ""
+        pilotCompanies = []
+        pilotOrders = []
+        pilotCompanyID = nil
+        pilotOrderID = nil
+        pilotStatus = "Sin sesión"
+    }
+
+    @MainActor
+    private func loadPilotContext(company: UUID?) {
+        guard authorized, pilotRequest == nil,
+              let url = URL(string: pilotServer),
+              let host = url.host,
+              host.hasPrefix("rmsic-finanzas-app-"),
+              host.hasSuffix(".vercel.app"),
+              url.path.isEmpty || url.path == "/" else {
+            pilotStatus = "Utiliza la URL del despliegue Preview de RMSIC."
+            return
+        }
+        let generation = UUID()
+        pilotGeneration = generation
+        let token = pilotToken
+        pilotOrders = []
+        pilotOrderID = nil
+        pilotCompanyID = nil
+        pilotStatus = "Consultando permisos..."
+        pilotRequest = Task { @MainActor in
+            defer { if pilotGeneration == generation { pilotRequest = nil } }
+            do {
+                let client = try BridgeCompanyClient(baseURL: url)
+                let result = try await client.context(accessToken: token, companyID: company)
+                guard !Task.isCancelled, authorized, pilotGeneration == generation else { return }
+                pilotCompanies = result.empresas
+                pilotOrders = result.ordenes
+                pilotCompanyID = company
+                pilotStatus = company == nil ? "Selecciona una empresa." : "OT autorizadas: " + String(result.ordenes.count)
+                lastActivity = Date()
+            } catch {
+                guard !Task.isCancelled, pilotGeneration == generation else { return }
+                clearPilotContext()
+                pilotStatus = error.localizedDescription
+            }
+        }
     }
 
     @MainActor
