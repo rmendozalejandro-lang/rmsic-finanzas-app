@@ -312,9 +312,11 @@ struct BridgeHomeView: View {
         let companyList = words.contains("empresas") && !selection
         let orderList = orderMention && !selection && !current && (words.contains("disponibles") || words.contains("tengo") || words.contains("listar") || words.contains("lista") || words.contains("ordenes"))
         let dictation = command.contains("iniciar observacion") || command.contains("iniciar dictado")
-        let vivaSession = command.contains("sesion tecnica") || command.contains("sesion activa") || command.contains("cuanto tiempo llevamos")
-        let vivaEvents = !dictation && (command.contains("observaciones") || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos"))
-        let vivaQuery = !selection && !companyList && (vivaSession || vivaEvents || command.contains("contexto tecnico") || command.contains("ot viva"))
+        let vivaTime = command.contains("cuanto tiempo") || command.contains("cuanto llevamos") || command.contains("tiempo transcurrido") || command.contains("horas llevamos")
+        let vivaSession = command.contains("sesion tecnica") || command.contains("sesion activa") || command.contains("sesion abierta")
+        let vivaEvents = !dictation && (command.contains("observaciones") || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos") || command.contains("que hemos hecho"))
+        let vivaSummary = command.contains("contexto") || command.contains("resumen") || command.contains("ot viva") || command.contains("como va la intervencion")
+        let vivaQuery = !dictation && !selection && !companyList && (vivaTime || vivaSession || vivaEvents || vivaSummary)
         guard companyList || companySelect || orderList || orderSelect || current || dictation || vivaQuery else {
             if selection || orderMention || companyMention { return "No pude interpretar la selección. Indica una empresa o el número de la orden de trabajo." }
             return nil
@@ -373,26 +375,29 @@ struct BridgeHomeView: View {
                 let detail = try await client.context(accessToken: pilotToken, companyID: company.id, orderID: order.id)
                 guard !Task.isCancelled, authorized, pilotGeneration == generation, pilotCompanyID == company.id, pilotOrderID == order.id else { return nil }
                 guard let viva = detail.viva, let technicalCase = viva.caso else { return "Esta orden no tiene un caso de OT Viva en el piloto." }
-                var answer = "OT " + order.folio + ". " + technicalCase.titulo + ". "
-                if let activeSession = viva.sesion {
-                    let formatter = ISO8601DateFormatter()
-                    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                    var start = formatter.date(from: activeSession.iniciado_at)
-                    if start == nil {
-                        formatter.formatOptions = [.withInternetDateTime]
-                        start = formatter.date(from: activeSession.iniciado_at)
-                    }
-                    answer += "Hay una sesión técnica activa. "
-                    if let start {
-                        let minutes = max(0, Int(Date().timeIntervalSince(start) / 60))
-                        answer += "Tiempo transcurrido desde su inicio: " + String(minutes / 60) + " horas y " + String(minutes % 60) + " minutos. "
-                    }
-                } else { answer += "No hay una sesión técnica activa. " }
-                if vivaEvents || !vivaSession {
+                let summary = vivaSummary && !vivaTime && !vivaSession && !vivaEvents
+                var answer = summary ? "OT " + order.folio + ". " + technicalCase.titulo + ". " : ""
+                if vivaSession || summary {
+                    answer += viva.sesion == nil ? "No hay una sesión técnica activa. " : "Hay una sesión técnica activa. "
+                }
+                if vivaTime || summary {
+                    if let activeSession = viva.sesion {
+                        let formatter = ISO8601DateFormatter()
+                        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                        var start = formatter.date(from: activeSession.iniciado_at)
+                        if start == nil {
+                            formatter.formatOptions = [.withInternetDateTime]
+                            start = formatter.date(from: activeSession.iniciado_at)
+                        }
+                        if let start {
+                            let minutes = max(0, Int(Date().timeIntervalSince(start) / 60))
+                            answer += "Han transcurrido " + String(minutes / 60) + " horas y " + String(minutes % 60) + " minutos desde el inicio de la sesión. "
+                        } else { answer += "No pude interpretar la hora de inicio. " }
+                    } else if !summary && !vivaSession { answer += "No hay una sesión activa para calcular el tiempo. " }
+                }
+                if vivaEvents || summary {
                     if viva.eventos.isEmpty { answer += "No hay antecedentes registrados." }
-                    else {
-                        answer += "Antecedentes recientes: " + viva.eventos.prefix(3).map { String($0.texto_original.prefix(400)) }.joined(separator: ". ")
-                    }
+                    else { answer += "Antecedentes recientes: " + viva.eventos.prefix(3).map { String($0.texto_original.prefix(400)) }.joined(separator: ". ") }
                 }
                 return answer
             }
@@ -747,7 +752,7 @@ final class BridgeVoiceLab: ObservableObject {
     }
 
     private func observationContent(_ raw: String) -> String {
-        raw.replacingOccurrences(of: #"\b(?:tralixia[\s,.:]+)?(?:finalizar|finaliza|finalice|terminar|termina|termine|detener|det[eé]n|detenga|cerrar|cierra|cierre)\s+(?:la\s+)?observaci[oó]n[\s.!?,;:]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
+        raw.replacingOccurrences(of: #"\b(?:tralixia[\s,.:]+)?(?:finalizar|finaliza|finalice|terminar|termina|termine|detener|det[eé]n|detenga|cerrar|cierra|cierre)\s+(?:la\s+)?observaci[oó]n(?:\s+t[eé]cnica)?(?:[\s,]+por\s+favor)?[\s.!?,;:]*$"#, with: "", options: [.regularExpression, .caseInsensitive])
             .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
     }
 
@@ -767,7 +772,7 @@ final class BridgeVoiceLab: ObservableObject {
         updateDictationDraft(transcript)
         let part = dictationPartial
         if !part.isEmpty { observationParts.append(part) }
-        lastObservation = observationParts.joined(separator: " ")
+        lastObservation = observationContent(observationParts.joined(separator: " "))
         dictationPartial = ""
         transcript = ""
     }
