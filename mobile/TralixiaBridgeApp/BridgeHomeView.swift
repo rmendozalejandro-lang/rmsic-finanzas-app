@@ -40,6 +40,8 @@ struct BridgeHomeView: View {
     @State private var observationBinding: PilotObservationBinding?
     @State private var observationSubmitted = false
     @State private var observationSendBusy = false
+    @State private var offlineScope: PilotObservationBinding?
+    @State private var offlineScopeUntil = Date.distantPast
     @State private var pendingStatus = ""
 
     private var authorized: Bool {
@@ -127,7 +129,7 @@ struct BridgeHomeView: View {
                         }
                         Text(pilotStatus).font(.footnote)
                         if !pilotToken.isEmpty {
-                            Button("Recuperar observación pendiente") {
+                            Button("Recuperar siguiente observación pendiente") {
                                 Task { await restorePendingObservation() }
                             }.disabled(voice.busy || pilotRequest != nil || observationSendBusy || pilotOrderID == nil)
                             if !pendingStatus.isEmpty { Text(pendingStatus).font(.footnote) }
@@ -330,6 +332,8 @@ struct BridgeHomeView: View {
         voice.clearPilotObservation()
         observationContext = ""
         pendingStatus = ""
+        offlineScope = nil
+        offlineScopeUntil = .distantPast
         observationBinding = nil
         observationSubmitted = false
         pilotPassword = ""
@@ -543,7 +547,7 @@ struct BridgeHomeView: View {
         if exact == "descartar observacion" {
             guard !observationSendBusy else { return "Hay un envío en curso." }
             if let binding = observationBinding {
-                do { try PilotPendingStore.remove(id: binding.id) } catch { return "No pude eliminar el respaldo local." }
+                do { if try PilotPendingStore.read(id: binding.id) != nil { return "La observación ya fue confirmada y está en cola. No se eliminará por voz." } } catch { return "No pude comprobar el respaldo local." }
             }
             observationBinding = nil
             observationSubmitted = false
@@ -574,6 +578,9 @@ struct BridgeHomeView: View {
         guard pilotRequest == nil else { return "Hay una consulta en curso." }
         guard let url = URL(string: pilotServer), url.scheme == "https",
               url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app" else { return "Servidor piloto no disponible." }
+        if dictation && observationBinding != nil && !observationSubmitted && !voice.lastObservation.isEmpty {
+            return "Hay un borrador pendiente. Confírmalo o descártalo primero."
+        }
         let generation = pilotGeneration
         let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -658,8 +665,9 @@ struct BridgeHomeView: View {
                 let detail = try await client.context(accessToken: pilotToken, companyID: company.id, orderID: order.id)
                 guard !Task.isCancelled, authorized, pilotGeneration == generation, pilotCompanyID == company.id, pilotOrderID == order.id else { return "Contexto interrumpido." }
                 guard let viva = detail.viva, let technicalCase = viva.caso, let active = viva.sesion else { return "No hay sesión técnica activa para registrar observaciones." }
-                guard !PilotPendingStore.exists else { return "Existe un envío pendiente en este iPhone. Recupera esa observación antes de iniciar otra." }
                 observationBinding = PilotObservationBinding(id: UUID(), empresa_id: company.id, ot_id: order.id, caso_id: technicalCase.id, sesion_id: active.id, usuario: detail.usuario)
+                offlineScope = observationBinding
+                offlineScopeUntil = Date().addingTimeInterval(1800)
                 observationSubmitted = false
                 observationContext = label
                 return nil
@@ -667,6 +675,18 @@ struct BridgeHomeView: View {
             return nil
         } catch {
             guard !Task.isCancelled, pilotGeneration == generation else { return nil }
+            let networkCodes: Set<URLError.Code> = [.notConnectedToInternet, .networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed]
+            if dictation, authorized, registered, bluetoothOutput,
+               let networkError = error as? URLError, networkCodes.contains(networkError.code),
+               let scope = offlineScope, Date() < offlineScopeUntil,
+               scope.empresa_id == pilotCompanyID, scope.ot_id == pilotOrderID {
+                observationBinding = PilotObservationBinding(id: UUID(), empresa_id: scope.empresa_id, ot_id: scope.ot_id, caso_id: scope.caso_id, sesion_id: scope.sesion_id, usuario: scope.usuario)
+                observationSubmitted = false
+                observationContext = "Captura local · permisos pendientes de revalidación"
+                return nil
+            }
+            offlineScope = nil
+            offlineScopeUntil = .distantPast
             pilotOrders = []
             pilotOrderID = nil
             pilotStatus = "No se pudieron verificar permisos. Actualiza la sesión."
@@ -687,13 +707,11 @@ struct BridgeHomeView: View {
         let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         do {
-            guard let pending = try PilotPendingStore.read() else { pendingStatus = "No hay envío pendiente."; return }
-            guard pending.binding.empresa_id == company, pending.binding.ot_id == order else {
-                pendingStatus = "El respaldo no corresponde a la empresa y OT seleccionadas."
-                return
-            }
             let client = try BridgeCompanyClient(baseURL: url, session: session)
             let context = try await client.context(accessToken: pilotToken, companyID: company, orderID: order)
+            guard let pending = try PilotPendingStore.all().first(where: {
+                $0.binding.empresa_id == company && $0.binding.ot_id == order && $0.binding.usuario == context.usuario
+            }) else { pendingStatus = "No hay envíos pendientes para esta OT y usuario."; return }
             guard authorized, registered, bluetoothOutput, pilotGeneration == generation,
                   pilotCompanyID == company, pilotOrderID == order, !voice.busy,
                   context.usuario == pending.binding.usuario, context.viva?.caso?.id == pending.binding.caso_id else {
@@ -715,7 +733,9 @@ struct BridgeHomeView: View {
               let binding = observationBinding, binding.empresa_id == pilotCompanyID, binding.ot_id == pilotOrderID else {
             return "No hay una observación vinculada a esta OT."
         }
-        guard !observationSubmitted else { return "La observación ya está guardada." }
+        if observationSubmitted {
+            do { if try PilotPendingStore.read(id: binding.id) == nil { return "La observación ya está guardada." } } catch { return "No pude comprobar el respaldo local." }
+        }
         guard !observationSendBusy else { return "Ya hay un envío en curso." }
         observationSendBusy = true
         defer { observationSendBusy = false }
@@ -728,7 +748,7 @@ struct BridgeHomeView: View {
               url.path.isEmpty || url.path == "/" else { return "Servidor piloto no disponible." }
         let payload: PilotPendingObservation
         do {
-            if let existing = try PilotPendingStore.read() {
+            if let existing = try PilotPendingStore.read(id: binding.id) {
                 guard existing.binding.id == binding.id, existing.binding.usuario == binding.usuario,
                       existing.binding.empresa_id == binding.empresa_id, existing.binding.ot_id == binding.ot_id,
                       existing.binding.caso_id == binding.caso_id, existing.binding.sesion_id == binding.sesion_id else {
@@ -740,6 +760,7 @@ struct BridgeHomeView: View {
                 try PilotPendingStore.write(payload)
             }
         } catch { return "No pude proteger el respaldo local. No se enviará la observación." }
+        observationSubmitted = true
         let generation = pilotGeneration
         let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -764,7 +785,7 @@ struct BridgeHomeView: View {
             do { try PilotPendingStore.remove(id: binding.id) } catch { return "Observación guardada. No pude retirar el respaldo local; recuperarlo no duplicará el registro." }
             return "Observación guardada en OT Viva."
         } catch {
-            return "No pude confirmar el guardado. El envío confirmado queda protegido en este iPhone. Puedes recuperarlo al volver a iniciar sesión."
+            return "Observación conservada en la cola local. Puedes iniciar otra observación en esta OT o recuperar un envío pendiente con internet."
         }
     }
 
@@ -1474,30 +1495,52 @@ private struct PilotPendingObservation: Codable {
 }
 
 private enum PilotPendingStore {
-    private static func location() throws -> URL {
+    private static func directory() throws -> URL {
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         var directory = root.appendingPathComponent("PilotPending", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         try directory.setResourceValues(values)
-        return directory.appendingPathComponent("confirmed.json")
+        return directory
     }
-    static var exists: Bool {
-        guard let url = try? location() else { return true }
-        return FileManager.default.fileExists(atPath: url.path)
+    private static func location(id: UUID) throws -> URL {
+        try directory().appendingPathComponent(id.uuidString + ".json")
     }
-    static func read() throws -> PilotPendingObservation? {
-        let url = try location()
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        return try JSONDecoder().decode(PilotPendingObservation.self, from: Data(contentsOf: url))
+    static func all() throws -> [PilotPendingObservation] {
+        let dir = try directory()
+        let legacy = dir.appendingPathComponent("confirmed.json")
+        if FileManager.default.fileExists(atPath: legacy.path) {
+            let pending = try JSONDecoder().decode(PilotPendingObservation.self, from: Data(contentsOf: legacy))
+            let target = try location(id: pending.binding.id)
+            if !FileManager.default.fileExists(atPath: target.path) {
+                try FileManager.default.moveItem(at: legacy, to: target)
+            } else {
+                let existing = try JSONDecoder().decode(PilotPendingObservation.self, from: Data(contentsOf: target))
+                guard existing.binding.id == pending.binding.id, existing.original == pending.original, existing.cleaned == pending.cleaned,
+                      existing.binding.usuario == pending.binding.usuario, existing.binding.empresa_id == pending.binding.empresa_id,
+                      existing.binding.ot_id == pending.binding.ot_id, existing.binding.caso_id == pending.binding.caso_id,
+                      existing.binding.sesion_id == pending.binding.sesion_id else { throw CocoaError(.fileReadCorruptFile) }
+                try FileManager.default.removeItem(at: legacy)
+            }
+        }
+        let urls = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])
+        return try urls.filter { $0.pathExtension == "json" }.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a == b ? $0.lastPathComponent < $1.lastPathComponent : a < b
+        }.map { try JSONDecoder().decode(PilotPendingObservation.self, from: Data(contentsOf: $0)) }
+    }
+    static func read(id: UUID) throws -> PilotPendingObservation? {
+        try all().first { $0.binding.id == id }
     }
     static func write(_ pending: PilotPendingObservation) throws {
-        guard !exists else { throw CocoaError(.fileWriteFileExists) }
-        try JSONEncoder().encode(pending).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let items = try all()
+        guard items.count < 100, !items.contains(where: { $0.binding.id == pending.binding.id }) else { throw CocoaError(.fileWriteFileExists) }
+        try JSONEncoder().encode(pending).write(to: location(id: pending.binding.id), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
     static func remove(id: UUID) throws {
-        guard let pending = try read(), pending.binding.id == id else { return }
-        try FileManager.default.removeItem(at: location())
+        guard try read(id: id) != nil else { return }
+        try FileManager.default.removeItem(at: location(id: id))
     }
 }
