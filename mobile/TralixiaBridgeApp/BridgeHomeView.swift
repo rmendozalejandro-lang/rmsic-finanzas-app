@@ -374,19 +374,35 @@ struct BridgeHomeView: View {
             guard permission == .granted else { return "Permiso de cámara no concedido." }
             guard authorized, pilotGeneration == generation, !Task.isCancelled else { return "Captura cancelada." }
             photoStatus = "Permiso concedido. Buscando lentes e iniciando sesión DAT…"
-            let selector = AutoDeviceSelector(wearables: wearables)
+            let automatic = AutoDeviceSelector(wearables: wearables)
             let selectionDeadline = Date().addingTimeInterval(15)
-            while selector.activeDevice == nil {
+            var selected: (any DeviceSelector)?
+            while selected == nil {
                 guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
+                if let id = automatic.activeDevice,
+                   let device = wearables.deviceForIdentifier(id),
+                   device.linkState == .connected, device.compatibility() == .compatible {
+                    selected = automatic
+                    break
+                }
+                if wearables.devices.count == 1, let id = wearables.devices.first,
+                   let device = wearables.deviceForIdentifier(id),
+                   device.linkState == .connected, device.compatibility() == .compatible {
+                    let specific = SpecificDeviceSelector(device: id)
+                    if specific.activeDevice != nil {
+                        selected = specific
+                        break
+                    }
+                }
                 guard Date() < selectionDeadline else {
                     datDiagnostic = datDeviceReport() + "\nPermiso cámara: concedido"
-                    return "Meta DAT: ningún lente elegible después de 15 segundos. Dispositivos registrados: " + String(wearables.devices.count) + ". Comprueba conexión en Meta AI y firmware."
+                    return "Meta DAT: ningún lente elegible después de 15 segundos. Dispositivos registrados: " + String(wearables.devices.count)
                 }
-                photoStatus = "Esperando lentes elegibles en Meta DAT. Dispositivos registrados: " + String(wearables.devices.count)
+                photoStatus = "Esperando dispositivo DAT conectado y compatible…"
                 try await Task.sleep(for: .milliseconds(250))
             }
-            guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
-            photoStatus = "Lente elegible detectado. Creando sesión DAT…"
+            guard let selector = selected, authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
+            photoStatus = selector is SpecificDeviceSelector ? "Selección directa del único lente compatible. Creando sesión DAT…" : "Lente detectado automáticamente. Creando sesión DAT…"
             let session = try wearables.createSession(deviceSelector: selector)
             defer { session.stop() }
             try session.start()
