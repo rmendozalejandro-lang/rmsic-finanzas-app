@@ -336,6 +336,17 @@ struct BridgeHomeView: View {
             guard authorized, pilotGeneration == generation, !Task.isCancelled else { return "Captura cancelada." }
             photoStatus = "Permiso concedido. Buscando lentes e iniciando sesión DAT…"
             let selector = AutoDeviceSelector(wearables: wearables)
+            let selectionDeadline = Date().addingTimeInterval(15)
+            while selector.activeDevice == nil {
+                guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
+                guard Date() < selectionDeadline else {
+                    return "Meta DAT: ningún lente elegible después de 15 segundos. Dispositivos registrados: " + String(wearables.devices.count) + ". Comprueba conexión en Meta AI y firmware."
+                }
+                photoStatus = "Esperando lentes elegibles en Meta DAT. Dispositivos registrados: " + String(wearables.devices.count)
+                try await Task.sleep(for: .milliseconds(250))
+            }
+            guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
+            photoStatus = "Lente elegible detectado. Creando sesión DAT…"
             let session = try wearables.createSession(deviceSelector: selector)
             defer { session.stop() }
             try session.start()
