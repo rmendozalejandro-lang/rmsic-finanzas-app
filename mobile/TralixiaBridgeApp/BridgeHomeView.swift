@@ -42,6 +42,8 @@ struct BridgeHomeView: View {
     @State private var observationSendBusy = false
     @State private var offlineScope: PilotObservationBinding?
     @State private var offlineScopeUntil = Date.distantPast
+    @State private var interruptedDraft: PilotPendingObservation?
+    @State private var interruptedStatus = ""
     @State private var pendingStatus = ""
 
     private var authorized: Bool {
@@ -97,6 +99,7 @@ struct BridgeHomeView: View {
                 }
                 Section("Seguridad del piloto") {
                     LabeledContent("Acceso local", value: securityStatus)
+                    if !interruptedStatus.isEmpty { Text(interruptedStatus).font(.footnote) }
                     Button(authenticating ? "Verificando identidad..." : "Autorizar con Face ID") {
                         Task { await authenticate() }
                     }.disabled(authenticating || authorized || !registered || !bluetoothOutput)
@@ -129,6 +132,9 @@ struct BridgeHomeView: View {
                         }
                         Text(pilotStatus).font(.footnote)
                         if !pilotToken.isEmpty {
+                            Button("Recuperar dictado interrumpido") {
+                                Task { await restoreInterruptedDraft() }
+                            }.disabled(voice.busy || pilotRequest != nil || observationSendBusy || pilotOrderID == nil)
                             Button("Recuperar siguiente observación pendiente") {
                                 Task { await restorePendingObservation() }
                             }.disabled(voice.busy || pilotRequest != nil || observationSendBusy || pilotOrderID == nil)
@@ -257,7 +263,9 @@ struct BridgeHomeView: View {
             .onChange(of: voice.busy) { _, busy in
                 if !busy && scenePhase == .background { lockAccess() }
             }
-            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+            .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
+                guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
                 if voice.busy { lockAccess() }
             }
             .onChange(of: voice.transcript) { _, _ in
@@ -329,6 +337,16 @@ struct BridgeHomeView: View {
         pilotRequest?.cancel()
         pilotRequest = nil
         voice.cancel()
+        if let binding = observationBinding, !observationSubmitted,
+           !voice.lastObservation.isEmpty, !voice.originalObservation.isEmpty {
+            do {
+                try PilotInterruptedStore.write(PilotPendingObservation(binding: binding, original: voice.originalObservation, cleaned: voice.lastObservation))
+                interruptedStatus = "Borrador interrumpido conservado. Requiere recuperación y confirmación."
+            } catch {
+                interruptedDraft = PilotPendingObservation(binding: binding, original: voice.originalObservation, cleaned: voice.lastObservation)
+                interruptedStatus = "No se pudo guardar en disco. Borrador conservado temporalmente en memoria."
+            }
+        }
         voice.clearPilotObservation()
         observationContext = ""
         pendingStatus = ""
@@ -549,6 +567,11 @@ struct BridgeHomeView: View {
             if let binding = observationBinding {
                 do { if try PilotPendingStore.read(id: binding.id) != nil { return "La observación ya fue confirmada y está en cola. No se eliminará por voz." } } catch { return "No pude comprobar el respaldo local." }
             }
+            if let binding = observationBinding {
+                do { try PilotInterruptedStore.remove(id: binding.id) } catch { return "No pude retirar el borrador interrumpido." }
+                if interruptedDraft?.binding.id == binding.id { interruptedDraft = nil }
+                interruptedStatus = ""
+            }
             observationBinding = nil
             observationSubmitted = false
             observationContext = ""
@@ -564,7 +587,7 @@ struct BridgeHomeView: View {
         let current = command.contains("en que ot") || command.contains("en que orden") || command.contains("ot activa") || command.contains("orden activa") || command.contains("ot estoy")
         let companyList = words.contains("empresas") && !selection
         let orderList = orderMention && !selection && !current && (words.contains("disponibles") || words.contains("tengo") || words.contains("listar") || words.contains("lista") || words.contains("ordenes"))
-        let dictation = command.contains("iniciar observacion") || command.contains("iniciar dictado")
+        let dictation = BridgeObservationIntent.startsDictation(command)
         let vivaTime = command.contains("cuanto tiempo") || command.contains("cuanto llevamos") || command.contains("tiempo transcurrido") || command.contains("horas llevamos")
         let vivaSession = command.contains("sesion tecnica") || command.contains("sesion activa") || command.contains("sesion abierta")
         let vivaEvents = !dictation && (command.contains("observaciones") || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos") || command.contains("que hemos hecho"))
@@ -578,6 +601,9 @@ struct BridgeHomeView: View {
         guard pilotRequest == nil else { return "Hay una consulta en curso." }
         guard let url = URL(string: pilotServer), url.scheme == "https",
               url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app" else { return "Servidor piloto no disponible." }
+        if dictation && (interruptedDraft != nil || PilotInterruptedStore.exists) {
+            return "Hay un dictado interrumpido por recuperar. Revísalo antes de iniciar otro."
+        }
         if dictation && observationBinding != nil && !observationSubmitted && !voice.lastObservation.isEmpty {
             return "Hay un borrador pendiente. Confírmalo o descártalo primero."
         }
@@ -695,6 +721,52 @@ struct BridgeHomeView: View {
     }
 
     @MainActor
+    private func restoreInterruptedDraft() async {
+        guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty, !voice.busy,
+              !observationSendBusy, pilotRequest == nil,
+              let company = pilotCompanyID, let order = pilotOrderID,
+              let url = URL(string: pilotServer), url.scheme == "https",
+              url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
+              url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/" else { return }
+        guard observationBinding == nil || observationSubmitted || voice.lastObservation.isEmpty else {
+            pendingStatus = "Primero confirma o descarta el borrador actual."
+            return
+        }
+        let generation = pilotGeneration
+        let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            guard let pending = try interruptedDraft ?? PilotInterruptedStore.read() else {
+                pendingStatus = "No hay dictado interrumpido."
+                return
+            }
+            let client = try BridgeCompanyClient(baseURL: url, session: session)
+            let context = try await client.context(accessToken: pilotToken, companyID: company, orderID: order)
+            guard authorized, registered, bluetoothOutput, pilotGeneration == generation,
+                  pilotCompanyID == company, pilotOrderID == order, !voice.busy,
+                  pending.binding.empresa_id == company, pending.binding.ot_id == order,
+                  context.usuario == pending.binding.usuario, context.viva?.caso?.id == pending.binding.caso_id else {
+                return
+            }
+            if try PilotPendingStore.read(id: pending.binding.id) != nil {
+                try PilotInterruptedStore.remove(id: pending.binding.id)
+                interruptedDraft = nil
+                interruptedStatus = ""
+                pendingStatus = "Este dictado ya está confirmado en cola. Recupera el envío pendiente."
+                return
+            }
+            observationBinding = pending.binding
+            observationSubmitted = false
+            voice.restoreObservation(original: pending.original, cleaned: pending.cleaned)
+            observationContext = "Dictado interrumpido recuperado"
+            pendingStatus = "Revisa el texto y confirma o descarta la observación. No se envió automáticamente."
+        } catch {
+            if authorized, pilotGeneration == generation { pendingStatus = "No pude recuperar el dictado. Verifica conexión y permisos." }
+        }
+    }
+
+    @MainActor
     private func restorePendingObservation() async {
         guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty, !voice.busy,
               !observationSendBusy, pilotRequest == nil,
@@ -761,6 +833,8 @@ struct BridgeHomeView: View {
             }
         } catch { return "No pude proteger el respaldo local. No se enviará la observación." }
         observationSubmitted = true
+        do { try PilotInterruptedStore.remove(id: binding.id) } catch { interruptedStatus = "Observación en cola; no pude retirar copia del dictado interrumpido." }
+        if interruptedDraft?.binding.id == binding.id { interruptedDraft = nil }
         let generation = pilotGeneration
         let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -1242,7 +1316,7 @@ final class BridgeVoiceLab: ObservableObject {
     }
 
     private func finishLocalCommand(_ text: String) {
-        if text.contains("iniciar observacion") || text.contains("iniciar dictado") {
+        if BridgeObservationIntent.startsDictation(text) {
             dictating = true
             observationParts = []
         rawObservationParts = []
@@ -1542,5 +1616,46 @@ private enum PilotPendingStore {
     static func remove(id: UUID) throws {
         guard try read(id: id) != nil else { return }
         try FileManager.default.removeItem(at: location(id: id))
+    }
+}
+
+
+private enum BridgeObservationIntent {
+    static func startsDictation(_ text: String) -> Bool {
+        let words = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
+            .lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
+        let command = words.first == "tralixia" ? Array(words.dropFirst()).joined(separator: " ") : words.joined(separator: " ")
+        let verbs = ["iniciar", "inicia", "inicie", "comenzar", "comienza", "empezar", "empieza", "registrar", "registra", "dictar", "dicta", "agregar", "agrega", "nueva"]
+        let targets = ["observacion", "otra observacion", "una observacion", "una nueva observacion", "nueva observacion", "observacion tecnica", "otra observacion tecnica", "dictado"]
+        return verbs.contains { verb in targets.contains { target in command == verb + " " + target || command == verb + " " + target + " por favor" } } || command == "otra observacion"
+    }
+}
+
+private enum PilotInterruptedStore {
+    private static func location() throws -> URL {
+        let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        var directory = root.appendingPathComponent("PilotDraft", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+        return directory.appendingPathComponent("interrupted.json")
+    }
+    static var exists: Bool {
+        guard let url = try? location() else { return true }
+        return FileManager.default.fileExists(atPath: url.path)
+    }
+    static func read() throws -> PilotPendingObservation? {
+        let url = try location()
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try JSONDecoder().decode(PilotPendingObservation.self, from: Data(contentsOf: url))
+    }
+    static func write(_ draft: PilotPendingObservation) throws {
+        if let existing = try read(), existing.binding.id != draft.binding.id { throw CocoaError(.fileWriteFileExists) }
+        try JSONEncoder().encode(draft).write(to: location(), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+    static func remove(id: UUID) throws {
+        guard let existing = try read(), existing.binding.id == id else { return }
+        try FileManager.default.removeItem(at: location())
     }
 }
