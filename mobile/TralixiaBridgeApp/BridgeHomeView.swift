@@ -53,6 +53,7 @@ struct BridgeHomeView: View {
     @State private var photoBusy = false
     @State private var datDiagnostic = "Sin diagnóstico todavía."
     @State private var datDiagnosticBusy = false
+    @State private var signingDiagnostic = "Sin diagnóstico todavía."
     @State private var photoStatus = "Selecciona una OT e inicia la prueba con el iPhone desbloqueado."
     @Environment(\.scenePhase) private var scenePhase
 
@@ -81,6 +82,14 @@ struct BridgeHomeView: View {
                         Task { await register() }
                     }
                     .disabled(registered || registering || !registrationReady)
+                }
+                Section("Diagnóstico de firma y Wi-Fi") {
+                    Button("Comprobar perfil instalado") {
+                        signingDiagnostic = installedSigningReport()
+                    }.disabled(photoBusy || voice.busy)
+                    Text(signingDiagnostic).font(.footnote).textSelection(.enabled)
+                    Text("Solo inspección local. No conecta a redes, no envía identificadores ni modifica OT.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 Section("Seguridad del piloto") {
                     LabeledContent("Acceso local", value: securityStatus)
@@ -340,6 +349,45 @@ struct BridgeHomeView: View {
             lines.append("Uso: " + String(describing: device.donState) + " · Bisagra: " + String(describing: device.hingeState))
             lines.append("Estado térmico: " + String(describing: device.thermalLevel))
         }
+        return lines.joined(separator: "\n")
+    }
+
+    private func installedSigningReport() -> String {
+        let keys = [
+            "com.apple.developer.networking.HotspotConfiguration",
+            "com.apple.developer.networking.wifi-info"
+        ]
+        let info = Bundle.main.infoDictionary ?? [:]
+        let local = (info["NSLocalNetworkUsageDescription"] as? String)?.isEmpty == false
+        let bonjour = (info["NSBonjourServices"] as? [String])?.contains("_bonjour._tcp") == true
+        var lines = [
+            "Red local (Info.plist): " + (local ? "declarada" : "ausente"),
+            "Bonjour _bonjour._tcp: " + (bonjour ? "declarado" : "ausente")
+        ]
+        guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") else {
+            lines.append("Perfil embebido: no encontrado. No permite concluir sobre la firma efectiva.")
+            return lines.joined(separator: "\n")
+        }
+        guard let data = try? Data(contentsOf: url), data.count <= 4_000_000,
+              let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8), in: start.lowerBound..<data.endIndex),
+              let plist = try? PropertyListSerialization.propertyList(from: data.subdata(in: start.lowerBound..<end.upperBound), options: [], format: nil),
+              let profile = plist as? [String: Any],
+              let entitlements = profile["Entitlements"] as? [String: Any] else {
+            lines.append("Perfil embebido presente, pero no se pudo interpretar.")
+            return lines.joined(separator: "\n")
+        }
+        lines.append("Perfil embebido: leído (sin verificar firma CMS).")
+        for key in keys {
+            let status: String
+            if let value = entitlements[key] as? Bool {
+                status = value ? "autorizado en perfil" : "desactivado en perfil"
+            } else {
+                status = entitlements[key] == nil ? "ausente del perfil" : "valor no reconocido"
+            }
+            lines.append(key + ": " + status)
+        }
+        lines.append("El perfil no demuestra los entitlements efectivos del ejecutable.")
         return lines.joined(separator: "\n")
     }
 
