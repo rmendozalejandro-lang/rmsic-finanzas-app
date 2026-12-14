@@ -44,6 +44,18 @@ jobs:
       - name: Generate iOS project
         working-directory: mobile/TralixiaBridgeApp
         run: xcodegen generate
+      - name: Verify generated Wi-Fi entitlements
+        working-directory: mobile/TralixiaBridgeApp
+        run: |
+          set -euo pipefail
+          /usr/bin/plutil -lint TralixiaBridge.entitlements
+          for key in com.apple.developer.networking.HotspotConfiguration com.apple.developer.networking.wifi-info; do
+            test "$(/usr/libexec/PlistBuddy -c "Print :$key" TralixiaBridge.entitlements)" = "true"
+            echo "$key: declared"
+          done
+          xcodebuild -project TralixiaBridge.xcodeproj -scheme TralixiaBridge -configuration Debug -destination 'generic/platform=iOS' -showBuildSettings CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/tralixia-build-settings.txt"
+          grep -E '^[[:space:]]*CODE_SIGN_ENTITLEMENTS = .*TralixiaBridge\.entitlements$' "$RUNNER_TEMP/tralixia-build-settings.txt"
+          echo "Generated signing configuration verified; effective signed entitlements not verified."
       - name: Resolve Meta SDK
         working-directory: mobile/TralixiaBridgeApp
         run: xcodebuild -resolvePackageDependencies -project TralixiaBridge.xcodeproj -scheme TralixiaBridge
@@ -82,6 +94,9 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print :MWDAT:AppLinkURLScheme' "$PLIST")" = "tralixiabridge://"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$PLIST")" = "tralixiabridge"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")" = "1.0.1"
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$PLIST")"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSBonjourServices:0' "$PLIST")" = "_bonjour._tcp"
+          echo "Compiled local network and Bonjour configuration verified."
       - name: Package unsigned iOS app for local signing
         run: |
           set -euo pipefail
