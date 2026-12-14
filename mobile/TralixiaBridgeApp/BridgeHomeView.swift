@@ -42,6 +42,8 @@ struct BridgeHomeView: View {
     @State private var observationSendBusy = false
     @State private var offlineScope: PilotObservationBinding?
     @State private var offlineScopeUntil = Date.distantPast
+    @State private var retainedOfflineContext: PilotOfflineContext?
+    @State private var offlineLocalMode = false
     @State private var interruptedDraft: PilotPendingObservation?
     @State private var interruptedStatus = ""
     @State private var pendingStatus = ""
@@ -118,6 +120,11 @@ struct BridgeHomeView: View {
                             .keyboardType(.URL)
                             .disabled(!pilotToken.isEmpty || pilotRequest != nil)
                         if pilotToken.isEmpty {
+                            if retainedOfflineContext != nil && !offlineLocalMode {
+                                Button("Recuperar última OT sin internet") { restoreOfflineContext() }
+                                    .disabled(voice.busy || pilotRequest != nil)
+                            }
+                            if offlineLocalMode { Text("Modo local: solo captura. Inicia sesión con internet para sincronizar.").font(.footnote) }
                             TextField("Correo del piloto", text: $pilotEmail)
                                 .keyboardType(.emailAddress)
                                 .textInputAutocapitalization(.never)
@@ -131,6 +138,10 @@ struct BridgeHomeView: View {
                                 .disabled(pilotRequest != nil || voice.busy)
                         }
                         Text(pilotStatus).font(.footnote)
+                        if offlineLocalMode {
+                            Button("Recuperar dictado interrumpido local") { restoreOfflineDraft() }
+                                .disabled(voice.busy || observationSendBusy)
+                        }
                         if !pilotToken.isEmpty {
                             Button("Recuperar dictado interrumpido") {
                                 Task { await restoreInterruptedDraft() }
@@ -164,7 +175,10 @@ struct BridgeHomeView: View {
                                 }
                             }.disabled(voice.busy || pilotRequest != nil)
                         }
-                        Button("Cerrar sesión piloto", role: .destructive) { clearPilotContext() }
+                        Button("Cerrar sesión piloto", role: .destructive) {
+                            retainedOfflineContext = nil
+                            clearPilotContext()
+                        }
                     } else {
                         Text("Autoriza con Face ID para acceder al piloto.")
                     }
@@ -191,7 +205,7 @@ struct BridgeHomeView: View {
                         .font(.footnote)
                     Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
                     Toggle("Modo manos libres con pantalla bloqueada", isOn: $handsFree)
-                        .disabled(voice.busy || !authorized || pilotToken.isEmpty)
+                        .disabled(voice.busy || !authorized || (pilotToken.isEmpty && !offlineLocalMode))
                     Text("Permite escuchar en segundo plano durante una conversación autorizada. El micrófono permanece activo; finaliza la conversación cuando termines.")
                         .font(.footnote).foregroundStyle(.secondary)
                     Picker("Ritmo de conversación", selection: $pauseMs) {
@@ -215,7 +229,7 @@ struct BridgeHomeView: View {
                         speech.stopSpeaking(at: .immediate)
                         guard authorized else { lockAccess(); return }
                         lastActivity = Date()
-                        guard pilotToken.isEmpty else { pilotStatus = "Usa Iniciar escucha y di iniciar observación técnica para verificar permisos."; return }
+                        guard pilotToken.isEmpty && !offlineLocalMode else { pilotStatus = "Usa Iniciar escucha y di iniciar observación técnica para verificar permisos."; return }
                         voice.start(continuous: continuous, pauseMs: pauseMs, dictation: true, commandHandler: handlePilotCommand)
                     }.disabled(voice.busy || !authorized)
                     Button(voice.dictating ? "Finalizar observación" : "Detener y responder") {
@@ -312,7 +326,7 @@ struct BridgeHomeView: View {
     }
 
     private var mayContinueInBackground: Bool {
-        handsFree && continuous && authorized && registered && bluetoothOutput && !pilotToken.isEmpty && voice.busy
+        handsFree && continuous && authorized && registered && bluetoothOutput && (!pilotToken.isEmpty || offlineLocalMode) && voice.busy
     }
 
     @MainActor
@@ -352,6 +366,7 @@ struct BridgeHomeView: View {
         pendingStatus = ""
         offlineScope = nil
         offlineScopeUntil = .distantPast
+        offlineLocalMode = false
         observationBinding = nil
         observationSubmitted = false
         pilotPassword = ""
@@ -597,6 +612,24 @@ struct BridgeHomeView: View {
             if selection || orderMention || companyMention { return "No pude interpretar la selección. Indica una empresa o el número de la orden de trabajo." }
             return nil
         }
+        if offlineLocalMode {
+            guard let context = retainedOfflineContext, Date() < context.expires,
+                  context.binding.empresa_id == pilotCompanyID, context.binding.ot_id == pilotOrderID else {
+                return "Autorización local vencida. Conéctate a internet para continuar."
+            }
+            if current { return context.label + ". Modo local, permisos pendientes de revalidación." }
+            guard dictation else { return "Consulta disponible al recuperar internet." }
+            if interruptedDraft != nil || PilotInterruptedStore.exists {
+                return "Recupera primero el dictado interrumpido."
+            }
+            if observationBinding != nil && !observationSubmitted && !voice.lastObservation.isEmpty {
+                return "Confirma o descarta primero el borrador actual."
+            }
+            observationBinding = PilotObservationBinding(id: UUID(), empresa_id: context.binding.empresa_id, ot_id: context.binding.ot_id, caso_id: context.binding.caso_id, sesion_id: context.binding.sesion_id, usuario: context.binding.usuario)
+            observationSubmitted = false
+            observationContext = context.label + " · captura local"
+            return nil
+        }
         if pilotToken.isEmpty { return dictation ? nil : "Inicia sesión en el piloto antes de consultar empresas u órdenes." }
         guard pilotRequest == nil else { return "Hay una consulta en curso." }
         guard let url = URL(string: pilotServer), url.scheme == "https",
@@ -694,6 +727,9 @@ struct BridgeHomeView: View {
                 observationBinding = PilotObservationBinding(id: UUID(), empresa_id: company.id, ot_id: order.id, caso_id: technicalCase.id, sesion_id: active.id, usuario: detail.usuario)
                 offlineScope = observationBinding
                 offlineScopeUntil = Date().addingTimeInterval(1800)
+                if let binding = observationBinding {
+                    retainedOfflineContext = PilotOfflineContext(binding: binding, label: label, expires: offlineScopeUntil)
+                }
                 observationSubmitted = false
                 observationContext = label
                 return nil
@@ -713,11 +749,58 @@ struct BridgeHomeView: View {
             }
             offlineScope = nil
             offlineScopeUntil = .distantPast
+            retainedOfflineContext = nil
             pilotOrders = []
             pilotOrderID = nil
             pilotStatus = "No se pudieron verificar permisos. Actualiza la sesión."
             return "No pude verificar tus permisos. No se realizará ninguna operación."
         }
+    }
+
+    @MainActor
+    private func restoreOfflineContext() {
+        guard authorized, registered, bluetoothOutput, pilotToken.isEmpty, !voice.busy,
+              let context = retainedOfflineContext, Date() < context.expires else {
+            pilotStatus = "No hay autorización local vigente. Inicia sesión con internet."
+            return
+        }
+        offlineLocalMode = true
+        pilotCompanyID = context.binding.empresa_id
+        pilotOrderID = context.binding.ot_id
+        offlineScope = context.binding
+        offlineScopeUntil = context.expires
+        pilotStatus = context.label + " · modo local"
+        lastActivity = Date()
+    }
+
+    @MainActor
+    private func restoreOfflineDraft() {
+        guard authorized, registered, bluetoothOutput, offlineLocalMode, !voice.busy,
+              let context = retainedOfflineContext, Date() < context.expires else { return }
+        guard observationBinding == nil || observationSubmitted || voice.lastObservation.isEmpty else {
+            pendingStatus = "Primero confirma o descarta el borrador actual."
+            return
+        }
+        do {
+            guard let draft = try interruptedDraft ?? PilotInterruptedStore.read(),
+                  draft.binding.usuario == context.binding.usuario,
+                  draft.binding.empresa_id == context.binding.empresa_id,
+                  draft.binding.ot_id == context.binding.ot_id,
+                  draft.binding.caso_id == context.binding.caso_id,
+                  draft.binding.sesion_id == context.binding.sesion_id else {
+                pilotStatus = "No hay dictado recuperable para esta autorización local."
+                return
+            }
+            if try PilotPendingStore.read(id: draft.binding.id) != nil {
+                pilotStatus = "Este dictado ya está en cola. Sincronízalo con internet."
+                return
+            }
+            observationBinding = draft.binding
+            observationSubmitted = false
+            voice.restoreObservation(original: draft.original, cleaned: draft.cleaned)
+            observationContext = "Dictado interrumpido recuperado localmente"
+            pilotStatus = "Revisa y confirma el texto recuperado."
+        } catch { pilotStatus = "No pude leer el dictado local." }
     }
 
     @MainActor
@@ -801,7 +884,7 @@ struct BridgeHomeView: View {
 
     @MainActor
     private func savePilotObservation() async -> String {
-        guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty,
+        guard authorized, registered, bluetoothOutput, (!pilotToken.isEmpty || offlineLocalMode),
               let binding = observationBinding, binding.empresa_id == pilotCompanyID, binding.ot_id == pilotOrderID else {
             return "No hay una observación vinculada a esta OT."
         }
@@ -814,10 +897,12 @@ struct BridgeHomeView: View {
         let original = voice.originalObservation
         let text = voice.lastObservation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !original.isEmpty, original.count <= 4000, !text.isEmpty, text.count <= 4000 else { return "No hay texto válido para guardar." }
-        guard let url = URL(string: pilotServer), url.scheme == "https",
-              url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
-              url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
-              url.path.isEmpty || url.path == "/" else { return "Servidor piloto no disponible." }
+        if offlineLocalMode {
+            guard let context = retainedOfflineContext, Date() < context.expires,
+                  context.binding.usuario == binding.usuario, context.binding.empresa_id == binding.empresa_id,
+                  context.binding.ot_id == binding.ot_id, context.binding.caso_id == binding.caso_id,
+                  context.binding.sesion_id == binding.sesion_id else { return "Autorización local vencida. Conserva el dictado y revalida con internet." }
+        }
         let payload: PilotPendingObservation
         do {
             if let existing = try PilotPendingStore.read(id: binding.id) {
@@ -835,6 +920,11 @@ struct BridgeHomeView: View {
         observationSubmitted = true
         do { try PilotInterruptedStore.remove(id: binding.id) } catch { interruptedStatus = "Observación en cola; no pude retirar copia del dictado interrumpido." }
         if interruptedDraft?.binding.id == binding.id { interruptedDraft = nil }
+        if offlineLocalMode { return "Observación conservada en cola local. Puedes iniciar otra observación." }
+        guard let url = URL(string: pilotServer), url.scheme == "https",
+              url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
+              url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
+              url.path.isEmpty || url.path == "/" else { return "Observación conservada localmente. Servidor piloto no disponible." }
         let generation = pilotGeneration
         let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
@@ -880,6 +970,10 @@ struct BridgeHomeView: View {
             pilotStatus = "Utiliza solamente la cuenta ficticia del piloto."
             return
         }
+        guard !offlineLocalMode || observationBinding == nil || observationSubmitted || voice.lastObservation.isEmpty else {
+            pilotStatus = "Confirma o descarta el borrador antes de iniciar sesión."
+            return
+        }
         let generation = UUID()
         pilotGeneration = generation
         let email = pilotEmail
@@ -906,6 +1000,14 @@ struct BridgeHomeView: View {
                 let client = try BridgeCompanyClient(baseURL: url, session: session)
                 let result = try await client.context(accessToken: login.access_token)
                 guard !Task.isCancelled, authorized, pilotGeneration == generation else { return }
+                offlineLocalMode = false
+                retainedOfflineContext = nil
+                observationBinding = nil
+                observationSubmitted = false
+                voice.clearPilotObservation()
+                pilotCompanyID = nil
+                pilotOrderID = nil
+                pilotOrders = []
                 pilotToken = login.access_token
                 pilotCompanies = result.empresas
                 pilotStatus = "Selecciona una empresa."
@@ -1658,4 +1760,13 @@ private enum PilotInterruptedStore {
         guard let existing = try read(), existing.binding.id == id else { return }
         try FileManager.default.removeItem(at: location())
     }
+}
+
+
+// Volatile local authorization, deliberately limited to a single previously verified OT.
+// Never persists tokens or credentials; app termination invalidates access.
+private struct PilotOfflineContext {
+    let binding: PilotObservationBinding
+    let label: String
+    let expires: Date
 }
