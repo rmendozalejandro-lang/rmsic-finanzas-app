@@ -51,6 +51,8 @@ struct BridgeHomeView: View {
     @StateObject private var voice = BridgeVoiceLab()
     @State private var photoPreview: UIImage?
     @State private var photoBusy = false
+    @State private var datDiagnostic = "Sin diagnóstico todavía."
+    @State private var datDiagnosticBusy = false
     @State private var photoStatus = "Selecciona una OT e inicia la prueba con el iPhone desbloqueado."
     @Environment(\.scenePhase) private var scenePhase
 
@@ -65,6 +67,10 @@ struct BridgeHomeView: View {
                             .foregroundStyle(bluetoothOutput ? Color.green : Color.secondary)
                     }
                     LabeledContent("Ruta de audio iOS", value: audioRoute)
+                    Button(datDiagnosticBusy ? "Comprobando Meta DAT…" : "Diagnosticar conexión DAT") {
+                        Task { await inspectDAT() }
+                    }.disabled(datDiagnosticBusy || photoBusy || voice.busy || !registered)
+                    Text(datDiagnostic).font(.footnote).textSelection(.enabled)
                     Text("La ruta de audio no confirma por sí sola una sesión de conexión DAT. El conteo puede incluir lentes apagados.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
@@ -317,6 +323,39 @@ struct BridgeHomeView: View {
         pilotStatus = "Sin sesión"
     }
 
+    @MainActor private func datDeviceReport() -> String {
+        let wearables = Wearables.shared
+        let selector = AutoDeviceSelector(wearables: wearables)
+        var lines = ["Registrados: " + String(wearables.devices.count),
+                     "Selector automático: " + (selector.activeDevice == nil ? "sin dispositivo" : "dispositivo disponible")]
+        for (index, id) in wearables.devices.enumerated() {
+            guard let device = wearables.deviceForIdentifier(id) else {
+                lines.append("Dispositivo " + String(index + 1) + ": objeto DAT no disponible")
+                continue
+            }
+            lines.append("Dispositivo " + String(index + 1) + " · " + String(describing: device.deviceType()))
+            lines.append("Enlace DAT: " + String(describing: device.linkState))
+            lines.append("Compatibilidad: " + String(describing: device.compatibility()))
+            lines.append("Batería: " + (device.batteryLevel.map { String($0) + "%" } ?? "sin dato"))
+            lines.append("Uso: " + String(describing: device.donState) + " · Bisagra: " + String(describing: device.hingeState))
+            lines.append("Estado térmico: " + String(describing: device.thermalLevel))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    @MainActor private func inspectDAT() async {
+        guard registered, !datDiagnosticBusy, !photoBusy, !voice.busy else { return }
+        datDiagnosticBusy = true
+        defer { datDiagnosticBusy = false }
+        datDiagnostic = datDeviceReport()
+        do {
+            let permission = try await Wearables.shared.checkPermissionStatus(.camera)
+            datDiagnostic = datDeviceReport() + "\nPermiso cámara: " + String(describing: permission)
+        } catch {
+            datDiagnostic = datDeviceReport() + "\nPermiso cámara: " + error.localizedDescription
+        }
+    }
+
     @MainActor private func capturePilotPhoto() async -> String {
         guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty, pilotOrderID != nil, !photoBusy else { return "Selecciona una OT autorizada antes de capturar." }
         guard scenePhase == .active else { return "Desbloquea el iPhone para esta primera prueba de cámara." }
@@ -340,6 +379,7 @@ struct BridgeHomeView: View {
             while selector.activeDevice == nil {
                 guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
                 guard Date() < selectionDeadline else {
+                    datDiagnostic = datDeviceReport() + "\nPermiso cámara: concedido"
                     return "Meta DAT: ningún lente elegible después de 15 segundos. Dispositivos registrados: " + String(wearables.devices.count) + ". Comprueba conexión en Meta AI y firmware."
                 }
                 photoStatus = "Esperando lentes elegibles en Meta DAT. Dispositivos registrados: " + String(wearables.devices.count)
