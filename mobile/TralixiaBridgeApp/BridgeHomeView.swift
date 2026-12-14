@@ -415,6 +415,20 @@ struct BridgeHomeView: View {
             guard let camera = try session.addCamera() else { return "Cámara no disponible." }
             defer { camera.stop() }
             let stream = camera.stream
+            let diagnostics = CameraStreamDiagnostics()
+            let errorListener = stream.errorPublisher.listen { error in
+                diagnostics.recordError(error.description)
+            }
+            let stateListener = stream.statePublisher.listen { state in
+                diagnostics.recordState(String(describing: state))
+            }
+            defer {
+                Task {
+                    await errorListener.cancel()
+                    await stateListener.cancel()
+                }
+            }
+            diagnostics.recordState(String(describing: stream.state))
             let (images, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let listener = stream.photoDataPublisher.listen { photo in continuation.yield(photo.data) }
             defer { continuation.finish(); Task { await listener.cancel() } }
@@ -423,7 +437,15 @@ struct BridgeHomeView: View {
             defer { stream.stop() }
             let streamDeadline = Date().addingTimeInterval(20)
             while stream.state != .streaming {
-                guard Date() < streamDeadline, authorized, pilotGeneration == generation else { return "No se pudo activar la cámara." }
+                guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
+                let report = diagnostics.report()
+                if diagnostics.hasError {
+                    return "Error de transmisión Meta DAT. " + report
+                }
+                guard Date() < streamDeadline else {
+                    return "No se pudo activar la cámara. Estado final: " + String(describing: stream.state) + ". Cámara: " + String(describing: camera.state) + ". Sesión: " + String(describing: session.state) + ". " + report
+                }
+                photoStatus = "Activando cámara: " + String(describing: stream.state) + ". " + report
                 try await Task.sleep(for: .milliseconds(150))
             }
             guard authorized, registered, bluetoothOutput, pilotGeneration == generation, !Task.isCancelled, scenePhase == .active else { return "Captura cancelada." }
@@ -437,7 +459,7 @@ struct BridgeHomeView: View {
                 photoPreview = image
                 return "Fotografía recibida en el iPhone. Aún no está guardada en la OT."
             }
-            return "No se recibió la fotografía."
+            return "No se recibió la fotografía. " + diagnostics.report()
         } catch {
             return "Prueba de cámara interrumpida: " + error.localizedDescription
         }
@@ -1281,4 +1303,39 @@ private struct PilotObservationBody: Encodable {
 private struct PilotObservationReceipt: Decodable {
     let guardado: Bool
     let id: UUID
+}
+
+
+// Thread-safe snapshot of SDK callbacks. No image data or device identifiers are stored.
+private final class CameraStreamDiagnostics: @unchecked Sendable {
+    private let lock = NSLock()
+    private var states: [String] = []
+    private var lastError: String?
+
+    func recordState(_ state: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        if states.last != state {
+            states.append(state)
+            if states.count > 12 { states.removeFirst() }
+        }
+    }
+
+    func recordError(_ error: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        lastError = error
+    }
+
+    var hasError: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return lastError != nil
+    }
+
+    func report() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        return "Estados: " + states.joined(separator: " → ") + ". Error SDK: " + (lastError ?? "sin error notificado")
+    }
 }
