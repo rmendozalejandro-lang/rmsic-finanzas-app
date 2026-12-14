@@ -27,6 +27,11 @@ targets:
         product: MWDATCore
       - package: meta-wearables-dat-ios
         product: MWDATCamera
+    entitlements:
+      path: TralixiaBridge.entitlements
+      properties:
+        com.apple.developer.networking.HotspotConfiguration: true
+        com.apple.developer.networking.wifi-info: true
     settings:
       base:
         INFOPLIST_FILE: Info.plist
