@@ -31,6 +31,7 @@ export type ModuleKey =
   | 'cobranza'
   | 'bancos'
   | 'transferencias'
+  | 'intelligence'
   | 'remuneraciones'
   | 'reportes'
   | 'plan_cuentas'
@@ -143,6 +144,7 @@ const MODULE_TO_PRINCIPAL: Record<ModuleKey, ModuloPrincipal | null> = {
   egresos: 'financiero',
   bancos: 'financiero',
   transferencias: 'financiero',
+  intelligence: 'financiero',
 
   plan_cuentas: 'contable',
   reportes: 'contable',
@@ -171,6 +173,7 @@ const RESOURCE_TO_MODULES: Record<RecursoTransversal, ModuloPrincipal[]> = {
 
 const ROLE_MODULES: Record<RolEmpresa, ModuleKey[]> = {
   admin: [
+    'intelligence',
     'dashboard',
     'clientes',
     'proveedores',
@@ -192,6 +195,7 @@ const ROLE_MODULES: Record<RolEmpresa, ModuleKey[]> = {
   ],
 
   administracion_financiera: [
+    'intelligence',
     'dashboard',
     'clientes',
     'proveedores',
@@ -208,6 +212,7 @@ const ROLE_MODULES: Record<RolEmpresa, ModuleKey[]> = {
   ],
 
   finanzas: [
+    'intelligence',
     'dashboard',
     'clientes',
     'proveedores',
@@ -222,6 +227,7 @@ const ROLE_MODULES: Record<RolEmpresa, ModuleKey[]> = {
   ],
 
   gerencia: [
+    'intelligence',
     'dashboard',
     'clientes',
     'proveedores',
@@ -516,3 +522,4 @@ export function canAdministrarMaestros(
     )
   )
 }
+

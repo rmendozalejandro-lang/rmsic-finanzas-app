@@ -77,6 +77,7 @@ const menuItems: MenuItem[] = [
   { href: '/cobranza', label: 'Cobranzas', moduleKey: 'cobranza' },
 
   { href: '/bancos', label: 'Bancos', moduleKey: 'bancos' },
+  { href: '/intelligence', label: 'Tralixia Intelligence', moduleKey: 'intelligence' },
   { href: '/egresos', label: 'Egresos', moduleKey: 'egresos' },
   { href: '/cuentas-por-pagar', label: 'Cuentas por pagar', moduleKey: 'egresos' },
   { href: '/documentos-sii', label: 'Documentos SII', moduleKey: 'egresos' },
