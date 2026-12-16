@@ -30,7 +30,7 @@ public struct BridgeOrder: Codable, Sendable, Identifiable {
 
 public struct BridgeVivaCase: Decodable, Sendable { public let id: UUID; public let titulo: String; public let estado: String }
 public struct BridgeVivaSession: Decodable, Sendable { public let id: UUID; public let estado: String; public let iniciado_at: String }
-public struct BridgeVivaEvent: Decodable, Sendable { public let id: UUID; public let tipo_evento: String; public let texto_original: String; public let ocurrido_at: String }
+public struct BridgeVivaEvent: Decodable, Sendable { public let id: UUID; public let tipo_evento: String; public let texto_original: String; public let texto_depurado: String?; public let ocurrido_at: String }
 public struct BridgeVivaContext: Decodable, Sendable { public let caso: BridgeVivaCase?; public let sesion: BridgeVivaSession?; public let eventos: [BridgeVivaEvent] }
 
 public struct BridgeCompanyContext: Decodable, Sendable {

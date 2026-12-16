@@ -2,6 +2,15 @@
 
 **Estado inicial histórico (12-12-2026):** prototipo de código, **sin compilación en Xcode ni instalación en iPhone**. No está conectado a los Ray-Ban Meta, no accede al micrófono de los lentes ni tiene permiso para escribir eventos técnicos.
 
+## Incremento 67 — lectura por turnos y texto técnico
+
+- «Leer observaciones» / «¿Cuáles son las últimas observaciones?» abre una lectura de las observaciones disponibles en la respuesta reciente de OT Viva, desde la más reciente. El endpoint existente devuelve como máximo diez eventos recientes (no el historial completo).
+- «Última observación» lee solo la más reciente. «Siguiente», «anterior», «repetir» y «detener lectura» funcionan entre respuestas. El reconocimiento no permanece abierto mientras el asistente habla; para detener inmediatamente el audio, utilizar Detener mensaje en la app.
+- Se guardan solamente los UUID de los elementos en memoria durante la lectura. Cada navegación vuelve a consultar el contexto autenticado de la empresa, OT y caso. Si cambia el contexto o desaparece el evento, se invalida la lectura; no se reutilizan textos cacheados.
+- La respuesta usa texto depurado si existe, con una limpieza conservadora del comando al final; si no, el original. No se modifica el histórico. En dictados nuevos se conserva el original y se elimina del texto técnico el comando de control terminal; una confirmación escuchada dentro del dictado no implica consentimiento automático. Para eliminar ambigüedades, usar «Tralixia, finalizar observación» como control explícito.
+- Los pendientes confirmados en v66 se envían con su contenido y UUID originales, sin reescritura ni migración. Manos libres sigue manual.
+- Prueba en iPhone: grabar un texto con «finalizar observación» terminal, confirmar, pedir lectura, comprobar numeración y navegar. Repetir la prueba offline de v66 con dos confirmaciones, reconexión durante un tercer dictado y consulta sin duplicados; comprobar que cambiar OT invalida la lectura.
+
 ## Incremento 66 — sincronización de observaciones confirmadas
 
 - Solo piloto Preview existente; sin migraciones, sin credenciales persistidas ni cambios de producción.

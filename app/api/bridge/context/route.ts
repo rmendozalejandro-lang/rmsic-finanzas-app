@@ -61,7 +61,7 @@ export async function GET(request: NextRequest) {
   const [caso, sesion, eventos] = await Promise.all([
     db.from('asistente_casos').select('id,titulo,estado').eq('empresa_id', selected.id).eq('id', caseID).maybeSingle(),
     db.from('asistente_sesiones').select('id,estado,iniciado_at').eq('empresa_id', selected.id).eq('caso_id', caseID).eq('estado','en_curso').maybeSingle(),
-    db.from('asistente_eventos').select('id,tipo_evento,texto_original,ocurrido_at').eq('empresa_id', selected.id).eq('caso_id', caseID).order('ocurrido_at', {ascending:false}).limit(10)
+    db.from('asistente_eventos').select('id,tipo_evento,texto_original,texto_depurado,ocurrido_at').eq('empresa_id', selected.id).eq('caso_id', caseID).order('ocurrido_at', {ascending:false}).limit(10)
   ])
   if (caso.error || sesion.error || eventos.error || !caso.data) return reply({ error: 'No se pudo consultar OT Viva.' }, 503)
   return reply({ usuario: user.id, empresas: allowed, ordenes: orders.data || [], viva: { caso: caso.data, sesion: sesion.data, eventos: eventos.data || [] } })

@@ -50,6 +50,7 @@ struct BridgeHomeView: View {
     @State private var interruptedDraft: PilotPendingObservation?
     @State private var interruptedStatus = ""
     @State private var pendingStatus = ""
+    @State private var observationReader: BridgeObservationReader?
 
     private var authorized: Bool {
         guard let expiry = authorizationUntil else { return false }
@@ -277,6 +278,8 @@ struct BridgeHomeView: View {
                 if phase == .active && authorizationUntil != nil && (!authorized || !registered || !bluetoothOutput) { lockAccess() }
             }
             .onDisappear { lockAccess() }
+            .onChange(of: pilotCompanyID) { _, _ in observationReader = nil }
+            .onChange(of: pilotOrderID) { _, _ in observationReader = nil }
             .onChange(of: voice.busy) { _, busy in
                 if !busy && scenePhase == .background { lockAccess() }
             }
@@ -366,6 +369,7 @@ struct BridgeHomeView: View {
         photoPreview = nil
         handsFree = false
         pilotGeneration = UUID()
+        observationReader = nil
         pilotRequest?.cancel()
         pilotRequest = nil
         voice.cancel()
@@ -591,6 +595,14 @@ struct BridgeHomeView: View {
             .replacingOccurrences(of: "o t", with: "ot")
             .replacingOccurrences(of: "r m s i c", with: "rmsic")
         let exact = command.hasPrefix("tralixia ") ? String(command.dropFirst(9)) : command
+        let navigation = BridgeReadingAction.navigation(exact)
+        if navigation == .stop {
+            observationReader = nil
+            return "Lectura detenida."
+        }
+        if navigation != nil && observationReader == nil {
+            return "No hay una lectura activa. Di leer observaciones para iniciarla."
+        }
         if command.hasPrefix("tralixia "), ["toma una fotografia", "tomar una fotografia", "toma una foto", "tomar foto"].contains(exact) {
             let result = await capturePilotPhoto()
             photoStatus = result
@@ -627,7 +639,9 @@ struct BridgeHomeView: View {
         let dictation = BridgeObservationIntent.startsDictation(command)
         let vivaTime = command.contains("cuanto tiempo") || command.contains("cuanto llevamos") || command.contains("tiempo transcurrido") || command.contains("horas llevamos")
         let vivaSession = command.contains("sesion tecnica") || command.contains("sesion activa") || command.contains("sesion abierta")
-        let vivaEvents = !dictation && (command.contains("observaciones") || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos") || command.contains("que hemos hecho"))
+        let readingQuery = !dictation && !selection ? (navigation ?? BridgeReadingAction.query(exact)) : nil
+        if dictation || selection { observationReader = nil }
+        let vivaEvents = !dictation && (readingQuery != nil || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos") || command.contains("que hemos hecho"))
         let vivaSummary = command.contains("contexto") || command.contains("resumen") || command.contains("ot viva") || command.contains("como va la intervencion")
         let vivaQuery = !dictation && !selection && !companyList && (vivaTime || vivaSession || vivaEvents || vivaSummary)
         guard companyList || companySelect || orderList || orderSelect || current || dictation || vivaQuery else {
@@ -640,7 +654,10 @@ struct BridgeHomeView: View {
                 return "Autorización local vencida. Conéctate a internet para continuar."
             }
             if current { return context.label + ". Modo local, permisos pendientes de revalidación." }
-            guard dictation else { return "Consulta disponible al recuperar internet." }
+            guard dictation else {
+                observationReader = nil
+                return "Consulta disponible al recuperar internet."
+            }
             if interruptedDraft != nil || PilotInterruptedStore.exists {
                 return "Recupera primero el dictado interrumpido."
             }
@@ -652,7 +669,7 @@ struct BridgeHomeView: View {
             observationContext = context.label + " · captura local"
             return nil
         }
-        if pilotToken.isEmpty { return dictation ? nil : "Inicia sesión en el piloto antes de consultar empresas u órdenes." }
+        if pilotToken.isEmpty { observationReader = nil; return dictation ? nil : "Inicia sesión en el piloto antes de consultar empresas u órdenes." }
         guard pilotRequest == nil else { return "Hay una consulta en curso." }
         guard let url = URL(string: pilotServer), url.scheme == "https",
               url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app" else { return "Servidor piloto no disponible." }
@@ -711,7 +728,27 @@ struct BridgeHomeView: View {
             if vivaQuery {
                 let detail = try await client.context(accessToken: pilotToken, companyID: company.id, orderID: order.id)
                 guard !Task.isCancelled, authorized, pilotGeneration == generation, pilotCompanyID == company.id, pilotOrderID == order.id else { return nil }
-                guard let viva = detail.viva, let technicalCase = viva.caso else { return "Esta orden no tiene un caso de OT Viva en el piloto." }
+                guard detail.usuario == pilotUserID,
+                      let viva = detail.viva, let technicalCase = viva.caso else {
+                    observationReader = nil
+                    return "No se pudo verificar el caso de OT Viva para este usuario."
+                }
+                if let action = readingQuery {
+                    if action == .list || action == .latest {
+                        observationReader = BridgeObservationReader(user: detail.usuario, company: company.id, order: order.id, technicalCase: technicalCase.id, events: viva.eventos)
+                    }
+                    guard var reader = observationReader,
+                          reader.matches(user: detail.usuario, company: company.id, order: order.id, technicalCase: technicalCase.id) else {
+                        observationReader = nil
+                        return "Cambió el contexto de la OT. Solicita nuevamente las observaciones."
+                    }
+                    guard let message = reader.read(action, fresh: viva.eventos) else {
+                        observationReader = nil
+                        return "La lista cambió. Solicita nuevamente las observaciones."
+                    }
+                    observationReader = reader
+                    return message
+                }
                 let summary = vivaSummary && !vivaTime && !vivaSession && !vivaEvents
                 var answer = summary ? "OT " + order.folio + ". " + technicalCase.titulo + ". " : ""
                 if vivaSession || summary {
@@ -734,7 +771,13 @@ struct BridgeHomeView: View {
                 }
                 if vivaEvents || summary {
                     if viva.eventos.isEmpty { answer += "No hay antecedentes registrados." }
-                    else { answer += "Antecedentes recientes: " + viva.eventos.prefix(3).map { String($0.texto_original.prefix(400)) }.joined(separator: ". ") }
+                    else {
+                        let count = BridgeObservationReader.observations(in: viva.eventos).count
+                        answer += "Hay " + String(count) + " observaciones recientes disponibles. Di leer observaciones para escucharlas una a una."
+                        if let event = viva.eventos.first {
+                            answer += " Último antecedente: " + String(BridgeObservationText.cleaned(event.texto_depurado ?? event.texto_original).prefix(400))
+                        }
+                    }
                 }
                 return answer
             }
@@ -769,6 +812,7 @@ struct BridgeHomeView: View {
                 observationContext = "Captura local · permisos pendientes de revalidación"
                 return nil
             }
+            observationReader = nil
             offlineScope = nil
             offlineScopeUntil = .distantPast
             retainedOfflineContext = nil
@@ -979,7 +1023,7 @@ struct BridgeHomeView: View {
             do { if try PilotPendingStore.read(id: binding.id) == nil { return "La observación ya está guardada." } } catch { return "No pude comprobar el respaldo local." }
         }
         let original = voice.originalObservation
-        let text = voice.lastObservation.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = BridgeObservationText.cleaned(voice.lastObservation)
         guard !original.isEmpty, original.count <= 4000, !text.isEmpty, text.count <= 4000 else { return "No hay texto válido para guardar." }
         if offlineLocalMode {
             guard let context = retainedOfflineContext, Date() < context.expires,
@@ -1115,6 +1159,7 @@ struct BridgeHomeView: View {
         }
         let generation = UUID()
         pilotGeneration = generation
+        observationReader = nil
         let token = pilotToken
         pilotOrders = []
         pilotOrderID = nil
@@ -1322,11 +1367,10 @@ final class BridgeVoiceLab: ObservableObject {
                     self.scheduleEndpoint(token: token)
                 }
                 if self.dictating {
-                    let normalized = self.normalized(self.transcript)
                     self.updateDictationDraft(self.transcript)
                     if self.isStopCommand(self.transcript, target: "conversacion") {
                         self.cancel()
-                    } else if self.isStopCommand(self.transcript, target: "observacion") || self.hasObservationStopSuffix(normalized) {
+                    } else if self.isStopCommand(self.transcript, target: "observacion") || self.hasObservationStopSuffix(self.transcript) {
                         self.finish()
                     } else if final {
                         self.rotateDictation()
@@ -1389,15 +1433,12 @@ final class BridgeVoiceLab: ObservableObject {
         return verbs.contains { command == $0 + " " + target }
     }
 
-    private let observationStopPattern = #"\b(?:tralixia[\s,.:]+)?(?:finalizar|finaliza|finalice|terminar|termina|termine|detener|det[eé]n|detenga|cerrar|cierra|cierre)[\s,.:]+(?:la\s+)?observaci[oó]n(?:\s+t[eé]cnica)?(?:[\s,]+por\s+favor)?(?:[\s,.:]+observa(?:ci[oó]n)?)?[\s.!?,;:]*$"#
-
     private func hasObservationStopSuffix(_ raw: String) -> Bool {
-        raw.range(of: observationStopPattern, options: [.regularExpression, .caseInsensitive]) != nil
+        BridgeObservationText.endsDictation(raw)
     }
 
     private func observationContent(_ raw: String) -> String {
-        raw.replacingOccurrences(of: observationStopPattern, with: "", options: [.regularExpression, .caseInsensitive])
-            .trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        BridgeObservationText.cleaned(raw)
     }
 
     private func updateDictationDraft(_ raw: String) {
