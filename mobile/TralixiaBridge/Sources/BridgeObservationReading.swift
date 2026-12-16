@@ -83,6 +83,11 @@ struct BridgeObservationReader {
         ids = Self.observations(in: events).filter { seen.insert($0.id).inserted }.map(\.id)
     }
 
+    static func permits(context: BridgeCompanyContext, user: UUID, company: UUID, order: UUID) -> Bool {
+        context.usuario == user && context.empresas.contains { $0.id == company } &&
+        context.ordenes.contains { $0.id == order } && context.viva?.caso != nil
+    }
+
     static func observations(in events: [BridgeVivaEvent]) -> [BridgeVivaEvent] {
         events.filter { $0.tipo_evento == "observacion" }
     }

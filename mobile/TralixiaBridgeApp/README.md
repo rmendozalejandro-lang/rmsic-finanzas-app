@@ -2,6 +2,14 @@
 
 **Estado inicial histórico (12-12-2026):** prototipo de código, **sin compilación en Xcode ni instalación en iPhone**. No está conectado a los Ray-Ban Meta, no accede al micrófono de los lentes ni tiene permiso para escribir eventos técnicos.
 
+## Incremento 68 — ritmo adaptativo y métricas de voz
+
+- Interruptor «Ritmo adaptativo», activo inicialmente; los comandos completos y de solo lectura (siguiente, anterior, repetir, última observación, etc.) esperan 1,2 s desde el último resultado parcial. Algunas consultas técnicas conocidas esperan 1,8 s. Instrucciones desconocidas, incompletas, confirmaciones, selección de OT y otros cambios mantienen el ritmo base manual.
+- El dictado técnico nunca usa el umbral corto: conserva 3,5–6 s para segmentar pausas, sin cambiar el límite de captura ni la confirmación humana. Los comandos de finalización conservan el comportamiento de v67. Las pausas son heurísticas de texto estable, no una detección acústica exacta de silencio.
+- Las lecturas consultan directamente el endpoint de contexto detallado, que valida autorización, empresa, OT y caso. El cliente verifica usuario, empresa, OT, sesión de acceso y contexto antes de responder. No se cachean textos ni se cambia el servidor.
+- Diagnóstico local de la última respuesta: escucha a primer texto (incluye espera del usuario), último texto a cierre, consulta/procesamiento del comando, solicitud de síntesis a callback de inicio y último texto a inicio de síntesis. No mide latencia acústica Bluetooth ni la primera sílaba real. No persiste ni transmite métricas, texto o identificadores. Se limpia al bloquear el acceso.
+- Prueba física: activar ritmo adaptativo, medir siguiente/anterior/repetir y comparar con desactivado. Dictar una observación con pausas y comprobar que no se pierde contenido. Confirmar, probar cola offline y reconexión; comprobar que los permisos y las lecturas permanecen aislados. Manos libres sigue siendo manual.
+
 ## Incremento 67 — lectura por turnos y texto técnico
 
 - «Leer observaciones» / «¿Cuáles son las últimas observaciones?» abre una lectura de las observaciones disponibles en la respuesta reciente de OT Viva, desde la más reciente. El endpoint existente devuelve como máximo diez eventos recientes (no el historial completo).

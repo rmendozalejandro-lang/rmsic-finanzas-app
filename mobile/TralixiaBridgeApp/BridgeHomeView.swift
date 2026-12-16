@@ -60,6 +60,7 @@ struct BridgeHomeView: View {
     @State private var continuous = true
     @State private var handsFree = false
     @AppStorage("bridgePauseMs") private var pauseMs = 3500
+    @AppStorage("bridgeAdaptivePacing") private var adaptivePacing = true
     @StateObject private var voice = BridgeVoiceLab()
     @State private var photoPreview: UIImage?
     @State private var photoBusy = false
@@ -212,12 +213,22 @@ struct BridgeHomeView: View {
                         .disabled(voice.busy || !authorized || (pilotToken.isEmpty && !offlineLocalMode))
                     Text("Permite escuchar en segundo plano durante una conversación autorizada. El micrófono permanece activo; finaliza la conversación cuando termines.")
                         .font(.footnote).foregroundStyle(.secondary)
-                    Picker("Ritmo de conversación", selection: $pauseMs) {
+                    Toggle("Ritmo adaptativo", isOn: $adaptivePacing).disabled(voice.busy)
+                    Picker("Ritmo base", selection: $pauseMs) {
                         Text("Rápido (1,8 s)").tag(1800)
                         Text("Natural (3,5 s)").tag(3500)
                         Text("Paciente (6 s)").tag(6000)
                     }.disabled(voice.busy)
+                    Text("En ritmo adaptativo, los comandos de lectura cortos esperan 1,2 s. El dictado conserva al menos 3,5 s de pausa.").font(.footnote).foregroundStyle(.secondary)
                     LabeledContent("Modo", value: voice.dictating ? "Observación técnica" : "Conversación")
+                    if authorized, let timing = voice.lastLatency {
+                        LabeledContent("Escucha → primer texto", value: latencyLabel(timing.firstTextMs))
+                        LabeledContent("Pausa de cierre", value: latencyLabel(timing.endpointMs))
+                        LabeledContent("Consulta / procesamiento", value: latencyLabel(timing.processingMs))
+                        LabeledContent("Inicio de síntesis", value: latencyLabel(timing.synthesisMs))
+                        LabeledContent("Último texto → inicio de voz", value: latencyLabel(timing.responseMs))
+                        Text("Medición local de la última respuesta; la primera incluye el tiempo antes de hablar y el inicio de voz no mide el retardo Bluetooth.").font(.footnote).foregroundStyle(.secondary)
+                    }
                     if authorized && voice.dictating { Text("Dictado activo: espera a que termine el aviso hablado antes de comenzar.").font(.footnote) }
                     if authorized && !voice.lastObservation.isEmpty {
                         Text("Última observación local: " + voice.lastObservation)
@@ -226,7 +237,7 @@ struct BridgeHomeView: View {
                         speech.stopSpeaking(at: .immediate)
                         guard authorized else { lockAccess(); return }
                         lastActivity = Date()
-                        voice.start(continuous: continuous, pauseMs: pauseMs, commandHandler: handlePilotCommand)
+                        voice.start(continuous: continuous, pauseMs: pauseMs, adaptive: adaptivePacing, commandHandler: handlePilotCommand)
                     }
                     .disabled(voice.busy || !authorized)
                     Button("Iniciar observación técnica") {
@@ -234,7 +245,7 @@ struct BridgeHomeView: View {
                         guard authorized else { lockAccess(); return }
                         lastActivity = Date()
                         guard pilotToken.isEmpty && !offlineLocalMode else { pilotStatus = "Usa Iniciar escucha y di iniciar observación técnica para verificar permisos."; return }
-                        voice.start(continuous: continuous, pauseMs: pauseMs, dictation: true, commandHandler: handlePilotCommand)
+                        voice.start(continuous: continuous, pauseMs: pauseMs, adaptive: adaptivePacing, dictation: true, commandHandler: handlePilotCommand)
                     }.disabled(voice.busy || !authorized)
                     Button(voice.dictating ? "Finalizar observación" : "Detener y responder") {
                         voice.finish()
@@ -344,6 +355,11 @@ struct BridgeHomeView: View {
                 }
             }
         }
+    }
+
+    private func latencyLabel(_ ms: Int?) -> String {
+        guard let ms else { return "—" }
+        return String(format: "%.2f s", Double(ms) / 1000)
     }
 
     private var mayContinueInBackground: Bool {
@@ -685,6 +701,38 @@ struct BridgeHomeView: View {
         do {
             let client = try BridgeCompanyClient(baseURL: url, session: session)
             let selectedCompany = pilotCompanyID
+            // The detailed endpoint checks membership, OT, case and authenticated user itself.
+            // Reading does not need a redundant company-list request before that check.
+            if vivaQuery, let action = readingQuery {
+                guard let companyID = selectedCompany, let orderID = pilotOrderID else { return "Selecciona una OT autorizada primero." }
+                let token = pilotToken
+                let detail = try await client.context(accessToken: token, companyID: companyID, orderID: orderID)
+                guard validSend(generation: generation, token: token),
+                      scenePhase != .background || mayContinueInBackground,
+                      pilotCompanyID == companyID, pilotOrderID == orderID,
+                      let user = pilotUserID, BridgeObservationReader.permits(context: detail, user: user, company: companyID, order: orderID),
+                      let viva = detail.viva, let technicalCase = viva.caso else {
+                    observationReader = nil
+                    return "No se pudo verificar el caso de OT Viva para este usuario."
+                }
+                pilotCompanies = detail.empresas
+                pilotOrders = detail.ordenes
+                lastActivity = Date()
+                if action == .list || action == .latest {
+                    observationReader = BridgeObservationReader(user: detail.usuario, company: companyID, order: orderID, technicalCase: technicalCase.id, events: viva.eventos)
+                }
+                guard var reader = observationReader,
+                      reader.matches(user: detail.usuario, company: companyID, order: orderID, technicalCase: technicalCase.id) else {
+                    observationReader = nil
+                    return "Cambió el contexto de la OT. Solicita nuevamente las observaciones."
+                }
+                guard let message = reader.read(action, fresh: viva.eventos) else {
+                    observationReader = nil
+                    return "La lista cambió. Solicita nuevamente las observaciones."
+                }
+                observationReader = reader
+                return message
+            }
             let response = try await client.context(accessToken: pilotToken, companyID: companyList || companySelect ? nil : selectedCompany)
             guard !Task.isCancelled, authorized, pilotGeneration == generation else { return nil }
             pilotCompanies = response.empresas
@@ -732,22 +780,6 @@ struct BridgeHomeView: View {
                       let viva = detail.viva, let technicalCase = viva.caso else {
                     observationReader = nil
                     return "No se pudo verificar el caso de OT Viva para este usuario."
-                }
-                if let action = readingQuery {
-                    if action == .list || action == .latest {
-                        observationReader = BridgeObservationReader(user: detail.usuario, company: company.id, order: order.id, technicalCase: technicalCase.id, events: viva.eventos)
-                    }
-                    guard var reader = observationReader,
-                          reader.matches(user: detail.usuario, company: company.id, order: order.id, technicalCase: technicalCase.id) else {
-                        observationReader = nil
-                        return "Cambió el contexto de la OT. Solicita nuevamente las observaciones."
-                    }
-                    guard let message = reader.read(action, fresh: viva.eventos) else {
-                        observationReader = nil
-                        return "La lista cambió. Solicita nuevamente las observaciones."
-                    }
-                    observationReader = reader
-                    return message
                 }
                 let summary = vivaSummary && !vivaTime && !vivaSession && !vivaEvents
                 var answer = summary ? "OT " + order.folio + ". " + technicalCase.titulo + ". " : ""
@@ -1238,9 +1270,21 @@ final class BridgeVoiceLab: ObservableObject {
 
     @Published private(set) var dictating = false
     @Published private(set) var lastObservation = ""
+    @Published private(set) var lastLatency: BridgeVoiceLatencySnapshot?
+    private var latencyTrace: BridgeVoiceLatencyTrace?
+    private var measuredUtterance: ObjectIdentifier?
+    private lazy var timingDelegate = BridgeSpeechTimingDelegate { [weak self] id, time in
+        Task { @MainActor [weak self] in
+            guard let self, self.measuredUtterance == id else { return }
+            self.latencyTrace?.startedAt = time
+            self.lastLatency = self.latencyTrace?.snapshot
+            self.measuredUtterance = nil
+        }
+    }
     private var observationParts: [String] = []
     private var dictationPartial = ""
     private var pauseMs = 3500
+    private var adaptivePacing = true
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-CL"))
     private let speaker = AVSpeechSynthesizer()
@@ -1263,11 +1307,14 @@ final class BridgeVoiceLab: ObservableObject {
     private var restartTask: Task<Void, Never>?
     private var conversationLimit: TimeInterval { continuous ? 1800 : 120 }
 
-    func start(continuous: Bool = false, pauseMs: Int = 3500, dictation: Bool = false, commandHandler: (@MainActor (String) async -> String?)? = nil) {
+    func start(continuous: Bool = false, pauseMs: Int = 3500, adaptive: Bool = true, dictation: Bool = false, commandHandler: (@MainActor (String) async -> String?)? = nil) {
         guard !busy else { return }
         self.continuous = continuous
         self.commandHandler = commandHandler
         self.pauseMs = min(6000, max(1800, pauseMs))
+        self.adaptivePacing = adaptive
+        lastLatency = nil
+        speaker.delegate = timingDelegate
         dictating = dictation
         if dictation {
             observationParts = []
@@ -1355,6 +1402,8 @@ final class BridgeVoiceLab: ObservableObject {
             try engine.start()
         }
         listening = true
+        measuredUtterance = nil
+        latencyTrace = dictating ? nil : BridgeVoiceLatencyTrace(listeningAt: .now)
         status = dictating ? "Dictando observación. Di finalizar observación" : "Escuchando por Bluetooth"
         recognition = recognizer.recognitionTask(with: req) { @Sendable [weak self] result, error in
             let text = result?.bestTranscription.formattedString
@@ -1364,6 +1413,9 @@ final class BridgeVoiceLab: ObservableObject {
                 guard let self, self.generation == token else { return }
                 if let text, text != self.transcript {
                     self.transcript = text
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        self.latencyTrace?.textChanged(at: .now)
+                    }
                     self.scheduleEndpoint(token: token)
                 }
                 if self.dictating {
@@ -1413,9 +1465,10 @@ final class BridgeVoiceLab: ObservableObject {
     private func scheduleEndpoint(token: UUID) {
         endpointTimer?.cancel()
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let delay = BridgeVoicePacing.endpointMilliseconds(text: transcript, dictating: dictating, adaptive: adaptivePacing, manual: pauseMs)
         endpointTimer = Task { [weak self] in
             guard let self else { return }
-            do { try await Task.sleep(for: .milliseconds(self.pauseMs)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
             guard self.generation == token, self.listening else { return }
             if self.dictating { self.rotateDictation() } else { self.finish() }
         }
@@ -1509,7 +1562,10 @@ final class BridgeVoiceLab: ObservableObject {
         let wasDictating = dictating
         if !wasDictating { lastCommand = transcript }
         if wasDictating { preserveObservation() }
+        var completedTrace = wasDictating ? nil : latencyTrace
+        completedTrace?.endpointAt = .now
         cleanup(keepAudio: true)
+        latencyTrace = completedTrace
         if wasDictating {
             dictating = false
             continuous = true
@@ -1528,10 +1584,11 @@ final class BridgeVoiceLab: ObservableObject {
             let token = generation
             commandTask = Task { @MainActor [weak self] in
                 let started = ContinuousClock.now
+                self?.latencyTrace?.processingAt = started
                 let answer = await handler(text)
-                let elapsed = started.duration(to: .now)
-                print("Bridge command processing duration: \(elapsed)")
+                let ended = ContinuousClock.now
                 guard let self, !Task.isCancelled, self.generation == token else { return }
+                self.latencyTrace?.processedAt = ended
                 self.commandTask = nil
                 if let answer { self.speakReply(answer) }
                 else { self.finishLocalCommand(text) }
@@ -1599,6 +1656,10 @@ final class BridgeVoiceLab: ObservableObject {
             let utterance = AVSpeechUtterance(string: reply)
             utterance.voice = AVSpeechSynthesisVoice(language: "es-CL")
             busy = true
+            if latencyTrace != nil {
+                latencyTrace?.requestedAt = .now
+                measuredUtterance = ObjectIdentifier(utterance)
+            }
             speaker.speak(utterance)
             let token = generation
             replyMonitor = Task { [weak self] in
@@ -1640,6 +1701,9 @@ final class BridgeVoiceLab: ObservableObject {
 
     func clearPilotObservation() {
         pendingSyncNotice = 0
+        latencyTrace = nil
+        measuredUtterance = nil
+        lastLatency = nil
         lastObservation = ""
         dictationPartial = ""
         lastCommand = ""
@@ -1674,6 +1738,8 @@ final class BridgeVoiceLab: ObservableObject {
     }
 
     private func cleanup(keepAudio: Bool = false) {
+        latencyTrace = nil
+        measuredUtterance = nil
         generation = UUID()
         restartTask?.cancel()
         restartTask = nil
@@ -1708,6 +1774,18 @@ final class BridgeVoiceLab: ObservableObject {
             busy = false
             inputName = "Sin captura"
         }
+    }
+}
+
+// Immutable callback bridge; only the utterance identity and monotonic timestamp cross queues.
+private final class BridgeSpeechTimingDelegate: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    private let onStart: @Sendable (ObjectIdentifier, ContinuousClock.Instant) -> Void
+    init(onStart: @escaping @Sendable (ObjectIdentifier, ContinuousClock.Instant) -> Void) {
+        self.onStart = onStart
+        super.init()
+    }
+    nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didStart utterance: AVSpeechUtterance) {
+        onStart(ObjectIdentifier(utterance), .now)
     }
 }
 
