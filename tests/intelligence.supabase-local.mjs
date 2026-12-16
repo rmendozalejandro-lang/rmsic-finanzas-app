@@ -7,13 +7,38 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, dirname } from 'node:path'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { createClient } from '@supabase/supabase-js'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
-const cli = join(root, 'node_modules', 'supabase', 'bin', process.platform === 'win32' ? 'supabase.exe' : 'supabase')
+// Resolve the actual platform binary from the installed, lockfile-pinned CLI.
+// No shell/npx, no remote downloads on invocation, no CLI override.
+const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'))
+const expectedCli = lock.packages['node_modules/supabase']?.version
+const resolveCli = () => {
+  const packagePath = join(root, 'node_modules', 'supabase', 'package.json')
+  assert.ok(existsSync(packagePath), 'CLI Supabase no instalada; ejecuta npm ci desde esta rama.')
+  const manifest = JSON.parse(readFileSync(packagePath, 'utf8'))
+  assert.equal(manifest.version, expectedCli, 'La CLI instalada no coincide con el lockfile.')
+  assert.equal(expectedCli, '2.122.1', 'Versión de CLI distinta de esta propuesta de validación.')
+  const platform = `${process.platform}-${process.arch}`.replace(/^win32-/, 'windows-')
+  const variants = process.platform === 'linux' ? [platform, `${platform}-musl`] : [platform]
+  const req = createRequire(packagePath)
+  for (const variant of variants) {
+    const name = `@supabase/cli-${variant}`
+    if (manifest.optionalDependencies?.[name] !== expectedCli) continue
+    let pkg
+    try { pkg = req.resolve(`${name}/package.json`) } catch { continue }
+    assert.equal(JSON.parse(readFileSync(pkg, 'utf8')).version, expectedCli, 'Binario de CLI no coincide con el lockfile.')
+    const binary = join(dirname(pkg), 'bin', process.platform === 'win32' ? 'supabase.exe' : 'supabase')
+    if (existsSync(binary)) return binary
+  }
+  throw new Error('Binario local de Supabase CLI para esta plataforma no disponible; ejecuta npm ci sin omitir dependencias opcionales.')
+}
+let cli
 const fixture = readFileSync(new URL('./fixtures/intelligence-supabase-local.sql', import.meta.url), 'utf8')
 const migration = readFileSync(new URL('../supabase/proposed-migrations/intelligence_macro_v1.sql', import.meta.url), 'utf8')
 const project = `intelligence-local-${randomUUID().replaceAll('-', '').slice(0, 16)}`
@@ -67,19 +92,22 @@ function run(bin, args, { input, timeout = 60_000 } = {}) {
   if (result.error || result.status !== 0) throw new Error(`${bin === cli ? 'Supabase CLI' : bin} ${args[0]} falló (${result.error?.code ?? result.status ?? 'sin estado'}).`)
   return result.stdout.trim()
 }
-const supa = (args, opts) => run(cli, args, opts)
+const supa = (args, opts) => run(cli, workdir ? ['--workdir', workdir, ...args] : args, opts)
 const sql = query => docker(['exec', '-i', container, 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres', '-d', 'postgres'], { input: query })
 const pass = label => { passed++; console.log(`PASS ${label}`) }
 function statement(value) { assert.match(value, /^[a-z0-9_-]+$/i); return `'${value}'` }
 async function main() {
+  assert.ok(process.argv.length === 2 || (process.argv.length === 3 && process.argv[2] === '--check-cli'), 'Argumento no reconocido.')
+  cli = resolveCli()
+  assert.equal(supa(['--version']).split(/\r?\n/)[0].trim(), expectedCli, 'Versión del binario distinta del lockfile')
+  console.log(`CLI Supabase verificada: ${expectedCli}`)
+  if (process.argv[2] === '--check-cli') return
   // Fail BEFORE starting resources if Docker is unavailable or its endpoint is remote.
   if (env.DOCKER_HOST && !isLocalDocker(env.DOCKER_HOST)) throw new Error('DOCKER_HOST no es un socket local; prueba cancelada.')
   let host
   try { host = docker(['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}']) } catch { throw new Error('Docker local no disponible. Instala/inicia un motor Docker local; no se ha contactado ninguna base de datos.') }
   assert.ok(isLocalDocker(host), 'El contexto Docker no utiliza un socket local; prueba cancelada.')
   docker(['info', '--format', '{{.ServerVersion}}'])
-  assert.ok(existsSync(cli), 'CLI Supabase no instalada. Ejecuta npm ci desde esta rama (Node 22.13+).')
-  assert.match(supa(['--version']), /^2\.89\.1(?:\s|$)/, 'Versión esperada de CLI fijada por package-lock.json')
   workdir = mkdtempSync(join(tmpdir(), 'tralixia-intelligence-'))
   supa(['init'])
   const configPath = join(workdir, 'supabase', 'config.toml')
@@ -94,8 +122,8 @@ async function main() {
   const status = JSON.parse(supa(['status', '-o', 'json']))
   const url = status.API_URL
   assert.ok(isLocalApi(url), 'URL API ajena a localhost:54321; prueba cancelada.')
-  const anonKey = status.ANON_KEY ?? status.PUBLISHABLE_KEY
-  const serviceKey = status.SERVICE_ROLE_KEY ?? status.SECRET_KEY
+  const anonKey = status.ANON_KEY || status.PUBLISHABLE_KEY
+  const serviceKey = status.SERVICE_ROLE_KEY || status.SECRET_KEY
   assert.ok(anonKey && serviceKey && anonKey !== serviceKey, 'Claves locales diferenciadas no disponibles.')
   // No redirects, no requests to non-local URLs; no keys printed or stored in repo.
   const safeFetch = (resource, init) => {
@@ -177,7 +205,7 @@ async function main() {
 try { await main() } catch (e) { console.error(`VALIDACIÓN NO COMPLETADA: ${e.message}`); process.exitCode = 1 }
 finally {
   if (started) {
-    try { supa(['stop', '--no-backup'], { timeout: 180_000 }); console.log('Stack efímero eliminado.') }
+    try { supa(['stop', '--project-id', project, '--no-backup'], { timeout: 180_000 }); console.log('Stack efímero eliminado.') }
     catch { console.error(`No se confirmó la limpieza; revisar exclusivamente el proyecto local ${project} en ${workdir}.`); process.exitCode = 1; workdir = undefined }
   }
   if (workdir) rmSync(workdir, { recursive: true, force: true })
