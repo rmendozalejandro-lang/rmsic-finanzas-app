@@ -24,6 +24,7 @@ public enum BridgeClientError: Error, LocalizedError, Equatable {
     case forbidden
     case server(status: Int, message: String)
     case invalidResponse
+    case contextMismatch
 
     public var errorDescription: String? {
         switch self {
@@ -38,6 +39,7 @@ public enum BridgeClientError: Error, LocalizedError, Equatable {
         case .forbidden: return "No tienes permiso para utilizar esta función."
         case .server(_, let message): return message
         case .invalidResponse: return "Tralixia devolvió una respuesta inesperada."
+        case .contextMismatch: return "La respuesta no corresponde a la empresa y caso autorizados."
         }
     }
 }
@@ -65,6 +67,21 @@ public struct BridgeAssistantClient {
         let data = try await post(orderID: orderID, endpoint: "asistente", body: payload, token: accessToken)
         guard let reply = try? JSONDecoder().decode(BridgeAssistantReply.self, from: data),
               !reply.respuesta.isEmpty else { throw BridgeClientError.invalidResponse }
+        return reply
+    }
+
+
+    /// Consume the existing OT Viva contract. Scope must come from a freshly
+    /// authorized server context, not from unverified voice recognition.
+    /// The server must independently authorize the OT before generating a reply;
+    /// this additional validation prevents speaking a mismatched response.
+    public func askAuthorized(orderID: UUID, companyID: UUID, caseID: UUID, question: String, accessToken: String) async throws -> BridgeAssistantReply {
+        let reply = try await ask(orderID: orderID, question: question, accessToken: accessToken)
+        guard UUID(uuidString: reply.empresaId) == companyID,
+              UUID(uuidString: reply.casoId) == caseID,
+              UUID(uuidString: reply.eventoId) != nil else {
+            throw BridgeClientError.contextMismatch
+        }
         return reply
     }
 

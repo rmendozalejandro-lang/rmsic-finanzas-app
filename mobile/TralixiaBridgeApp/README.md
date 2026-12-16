@@ -2,6 +2,13 @@
 
 **Estado inicial histórico (12-12-2026):** prototipo de código, **sin compilación en Xcode ni instalación en iPhone**. No está conectado a los Ray-Ban Meta, no accede al micrófono de los lentes ni tiene permiso para escribir eventos técnicos.
 
+## Preparación incremento 70 — integración del asistente central
+
+- Reutilización de `BridgeAssistantClient.ask` y contrato real `POST /api/ot/{id}/viva/asistente`; `askAuthorized` verifica que la empresa y caso devueltos correspondan al contexto autorizado y que exista identificador de trazabilidad UUID. Esto complementa, no reemplaza, los controles del servidor.
+- Pruebas de transporte sin red mediante URLProtocol: contrato HTTP, contexto válido, rechazo de empresa/caso/evento incompatible, 401, 403 y 503. Las respuestas son explícitamente ficticias y nunca se usan en la app instalada.
+- Preparación solamente: no se conecta el flujo de voz al endpoint central aún, porque su ruta existente usa variables de servidor generales y un proveedor de IA. El piloto tiene un esquema reducido: faltan `asistente_decisiones`, `asistente_evento_relaciones`, `empresa_capacidades` y columnas centrales de evidencia. Antes de activar, alinear exclusivamente el esquema del piloto con aprobación, revalidar empresa/rol/OT y probar con RLS, sin datos de producción ni proveedor externo. No se crea otro motor de asistencia.
+- Se conserva el flujo de observaciones, dictado, sincronización y manos libres existente. No modifica la producción.
+
 ## Incremento 69 — consulta técnica contextual de solo lectura
 
 - Comandos: «Resumen técnico» / «¿Qué sabemos hasta ahora de esta falla?», «Consultar hechos», «Consultar mediciones», «Consultar hipótesis», «Consultar decisiones», «Consultar pendientes». El asistente es determinista: no utiliza IA externa, no genera diagnósticos y no modifica registros.
