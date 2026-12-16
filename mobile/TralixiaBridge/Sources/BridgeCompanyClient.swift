@@ -30,8 +30,8 @@ public struct BridgeOrder: Codable, Sendable, Identifiable {
 
 public struct BridgeVivaCase: Decodable, Sendable { public let id: UUID; public let titulo: String; public let estado: String }
 public struct BridgeVivaSession: Decodable, Sendable { public let id: UUID; public let estado: String; public let iniciado_at: String }
-public struct BridgeVivaEvent: Decodable, Sendable { public let id: UUID; public let tipo_evento: String; public let texto_original: String; public let texto_depurado: String?; public let ocurrido_at: String }
-public struct BridgeVivaContext: Decodable, Sendable { public let caso: BridgeVivaCase?; public let sesion: BridgeVivaSession?; public let eventos: [BridgeVivaEvent] }
+public struct BridgeVivaEvent: Decodable, Sendable { public let id: UUID; public let tipo_evento: String; public let texto_original: String; public let texto_depurado: String?; public let ocurrido_at: String; public let nivel_certeza: String?; public let autor_tipo: String?; public let estado_validacion: String? }
+public struct BridgeVivaContext: Decodable, Sendable { public let caso: BridgeVivaCase?; public let sesion: BridgeVivaSession?; public let eventos: [BridgeVivaEvent]; public let asistencia: BridgeTechnicalEvidence? }
 
 public struct BridgeCompanyContext: Decodable, Sendable {
     public let usuario: UUID
@@ -54,7 +54,7 @@ public struct BridgeCompanyClient: Sendable {
         self.session = session
     }
 
-    public func context(accessToken: String, companyID: UUID? = nil, orderID: UUID? = nil) async throws -> BridgeCompanyContext {
+    public func context(accessToken: String, companyID: UUID? = nil, orderID: UUID? = nil, technical: Bool = false) async throws -> BridgeCompanyContext {
         guard !accessToken.isEmpty, !accessToken.contains("\n"), !accessToken.contains("\r") else {
             throw BridgeClientError.emptyToken
         }
@@ -68,6 +68,10 @@ public struct BridgeCompanyClient: Sendable {
         if let orderID {
             guard companyID != nil else { throw BridgeClientError.invalidOrderID }
             components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "ot", value: orderID.uuidString.lowercased())]
+        }
+        if technical {
+            guard companyID != nil, orderID != nil else { throw BridgeClientError.invalidOrderID }
+            components.queryItems = (components.queryItems ?? []) + [URLQueryItem(name: "asistencia", value: "1")]
         }
         guard let url = components.url else { throw BridgeClientError.invalidConfiguration }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)

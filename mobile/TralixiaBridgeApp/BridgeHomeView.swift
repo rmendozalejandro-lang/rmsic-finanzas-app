@@ -208,6 +208,9 @@ struct BridgeHomeView: View {
                     LabeledContent("Escucha", value: voice.status)
                     Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
                         .font(.footnote)
+                    if authorized && !pilotToken.isEmpty {
+                        Text("Asistencia técnica de solo lectura: di resumen técnico, consultar hechos, mediciones, hipótesis, decisiones o pendientes.").font(.footnote).foregroundStyle(.secondary)
+                    }
                     Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
                     Toggle("Modo manos libres con pantalla bloqueada", isOn: $handsFree)
                         .disabled(voice.busy || !authorized || (pilotToken.isEmpty && !offlineLocalMode))
@@ -655,11 +658,12 @@ struct BridgeHomeView: View {
         let dictation = BridgeObservationIntent.startsDictation(command)
         let vivaTime = command.contains("cuanto tiempo") || command.contains("cuanto llevamos") || command.contains("tiempo transcurrido") || command.contains("horas llevamos")
         let vivaSession = command.contains("sesion tecnica") || command.contains("sesion activa") || command.contains("sesion abierta")
-        let readingQuery = !dictation && !selection ? (navigation ?? BridgeReadingAction.query(exact)) : nil
+        let technicalQuery = !dictation && !selection && navigation == nil ? BridgeTechnicalIntent.parse(exact) : nil
+        let readingQuery = !dictation && !selection && technicalQuery == nil ? (navigation ?? BridgeReadingAction.query(exact)) : nil
         if dictation || selection { observationReader = nil }
         let vivaEvents = !dictation && (readingQuery != nil || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos") || command.contains("que hemos hecho"))
         let vivaSummary = command.contains("contexto") || command.contains("resumen") || command.contains("ot viva") || command.contains("como va la intervencion")
-        let vivaQuery = !dictation && !selection && !companyList && (vivaTime || vivaSession || vivaEvents || vivaSummary)
+        let vivaQuery = !dictation && !selection && !companyList && (technicalQuery != nil || vivaTime || vivaSession || vivaEvents || vivaSummary)
         guard companyList || companySelect || orderList || orderSelect || current || dictation || vivaQuery else {
             if selection || orderMention || companyMention { return "No pude interpretar la selección. Indica una empresa o el número de la orden de trabajo." }
             return nil
@@ -701,6 +705,24 @@ struct BridgeHomeView: View {
         do {
             let client = try BridgeCompanyClient(baseURL: url, session: session)
             let selectedCompany = pilotCompanyID
+            if vivaQuery, let intent = technicalQuery {
+                observationReader = nil
+                guard let companyID = selectedCompany, let orderID = pilotOrderID,
+                      let user = pilotUserID else { return "Selecciona una OT autorizada primero." }
+                let token = pilotToken
+                let detail = try await client.context(accessToken: token, companyID: companyID, orderID: orderID, technical: true)
+                guard validSend(generation: generation, token: token),
+                      scenePhase != .background || mayContinueInBackground,
+                      pilotCompanyID == companyID, pilotOrderID == orderID,
+                      BridgeObservationReader.permits(context: detail, user: user, company: companyID, order: orderID) else {
+                    return "No se pudo verificar el contexto técnico autorizado."
+                }
+                lastActivity = Date()
+                guard let evidence = detail.viva?.asistencia else {
+                    return "Asistencia técnica no disponible. No puedo verificar la evidencia del piloto."
+                }
+                return BridgeTechnicalAssistant.answer(intent, evidence: evidence)
+            }
             // The detailed endpoint checks membership, OT, case and authenticated user itself.
             // Reading does not need a redundant company-list request before that check.
             if vivaQuery, let action = readingQuery {

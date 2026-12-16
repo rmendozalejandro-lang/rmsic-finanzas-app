@@ -15,6 +15,7 @@ enum BridgeVoicePacing {
             ["ultima observacion", "leer observaciones", "lee observaciones", "me escuchas"].contains(command) {
             return 1200
         }
+        if BridgeTechnicalIntent.parse(command) != nil { return 1800 }
         if ["en que ot estoy", "en que orden estoy", "ot activa", "contexto tecnico", "resumen de ot viva", "cuanto tiempo llevamos", "cuales son las ultimas observaciones", "cuales son las ultimas observaciones de la ot"].contains(command) {
             return 1800
         }

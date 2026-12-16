@@ -41,6 +41,8 @@ export async function GET(request: NextRequest) {
     return membership && canAccessModuleByRoleAndCompany(membership.rol, 'ot', enabled)
       ? [{ id: company.id, nombre: company.nombre, rol: membership.rol }] : []
   })
+  const technical = request.nextUrl.searchParams.get('asistencia') === '1'
+  if (technical && (!request.nextUrl.searchParams.get('empresa') || !request.nextUrl.searchParams.get('ot'))) return reply({ error: 'Selecciona empresa y OT para consultar asistencia.' }, 400)
   const companyID = request.nextUrl.searchParams.get('empresa')
   if (!companyID) return request.nextUrl.searchParams.has('ot') ? reply({ error: 'Selecciona una empresa.' }, 400) : reply({ usuario: user.id, empresas: allowed, ordenes: [] })
   const selected = allowed.find(c => c.id === companyID)
@@ -64,5 +66,30 @@ export async function GET(request: NextRequest) {
     db.from('asistente_eventos').select('id,tipo_evento,texto_original,texto_depurado,ocurrido_at').eq('empresa_id', selected.id).eq('caso_id', caseID).order('ocurrido_at', {ascending:false}).limit(10)
   ])
   if (caso.error || sesion.error || eventos.error || !caso.data) return reply({ error: 'No se pudo consultar OT Viva.' }, 503)
-  return reply({ usuario: user.id, empresas: allowed, ordenes: orders.data || [], viva: { caso: caso.data, sesion: sesion.data, eventos: eventos.data || [] } })
+  // Opt-in read-only extension. The original context contract and normal
+  // reading/synchronization queries are unchanged. All filters and RLS use
+  // the authenticated pilot client, never a service-role key.
+  let asistencia: { eventos: unknown[]; decisiones: unknown[] | null; decisiones_completas: boolean; limite_eventos: number } | null = null
+  if (technical) {
+    const evidence = await db.from('asistente_eventos')
+      .select('id,tipo_evento,nivel_certeza,autor_tipo,estado_validacion,texto_original,texto_depurado,ocurrido_at')
+      .eq('empresa_id', selected.id).eq('caso_id', caseID).eq('estado', 'activo')
+      .neq('tipo_evento', 'respuesta_ia')
+      .order('ocurrido_at', { ascending: false }).order('id', { ascending: false }).limit(30)
+    if (!evidence.error) {
+      const rows = evidence.data || []
+      const ids = rows.map(e => e.id)
+      const decisions = ids.length ? await db.from('asistente_decisiones')
+        .select('id,evento_id,actor_tipo,decision,motivo,decidido_at')
+        .eq('empresa_id', selected.id).eq('caso_id', caseID).in('evento_id', ids)
+        .order('decidido_at', { ascending: false }).order('id', { ascending: false }).limit(200) : { data: [], error: null }
+      asistencia = {
+        eventos: rows,
+        decisiones: decisions.error ? null : decisions.data || [],
+        decisiones_completas: !decisions.error && (decisions.data || []).length < 200,
+        limite_eventos: 30,
+      }
+    }
+  }
+  return reply({ usuario: user.id, empresas: allowed, ordenes: orders.data || [], viva: { caso: caso.data, sesion: sesion.data, eventos: eventos.data || [], ...(technical ? { asistencia } : {}) } })
 }

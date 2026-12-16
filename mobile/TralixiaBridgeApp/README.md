@@ -2,6 +2,15 @@
 
 **Estado inicial histórico (12-12-2026):** prototipo de código, **sin compilación en Xcode ni instalación en iPhone**. No está conectado a los Ray-Ban Meta, no accede al micrófono de los lentes ni tiene permiso para escribir eventos técnicos.
 
+## Incremento 69 — consulta técnica contextual de solo lectura
+
+- Comandos: «Resumen técnico» / «¿Qué sabemos hasta ahora de esta falla?», «Consultar hechos», «Consultar mediciones», «Consultar hipótesis», «Consultar decisiones», «Consultar pendientes». El asistente es determinista: no utiliza IA externa, no genera diagnósticos y no modifica registros.
+- Consulta autenticada del caso vinculado a la OT seleccionada, limitada a 30 eventos activos recientes y hasta 200 decisiones de esos eventos; usa el cliente con RLS y la configuración del piloto existente. La ampliación es optativa: las consultas normales de v68 mantienen su contrato. Si no se puede consultar la ampliación o las decisiones, informa la falta de acceso/datos sin deducir ausencias.
+- Los hechos corresponden a eventos humanos con clasificación y certeza adecuadas; mediciones requieren tipo y certeza estructurados. Las observaciones libres no se transforman en hechos verificados, mediciones o causas. Las respuestas de IA se excluyen.
+- Solo se informa confirmación/descarte de una hipótesis cuando exista una decisión humana estructurada del técnico más reciente identificable. Un texto libre no confirma una hipótesis. Conflictos temporales o datos faltantes producen estado no verificable. La muestra limitada no representa toda la historia.
+- Pendientes: no existe una señal estructurada de tarea abierta en el contexto actual. Se presentan únicamente declaraciones humanas explícitas al inicio del registro (por ejemplo «Pendiente: ...»), sin afirmar que sigan vigentes. Una prueba realizada no se convierte en pendiente. No se proponen acciones operativas ni maniobras.
+- Prueba iPhone: consultar resumen, mediciones, hipótesis y pendientes en la OT ficticia; comprobar que no se inventan datos, que una consulta no escribe eventos y que otra empresa/OT no hereda el contexto. Repetir pruebas de lectura, ritmo y sincronización offline de v68. Ningún cambio en manos libres manual.
+
 ## Incremento 68 — ritmo adaptativo y métricas de voz
 
 - Interruptor «Ritmo adaptativo», activo inicialmente; los comandos completos y de solo lectura (siguiente, anterior, repetir, última observación, etc.) esperan 1,2 s desde el último resultado parcial. Algunas consultas técnicas conocidas esperan 1,8 s. Instrucciones desconocidas, incompletas, confirmaciones, selección de OT y otros cambios mantienen el ritmo base manual.
