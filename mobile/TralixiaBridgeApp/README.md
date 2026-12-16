@@ -1,8 +1,27 @@
 # Tralixia Bridge — aplicación iOS de laboratorio
 
-**Estado (12-12-2026):** prototipo de código, **sin compilación en Xcode ni instalación en iPhone**. No está conectado a los Ray-Ban Meta, no accede al micrófono de los lentes ni tiene permiso para escribir eventos técnicos.
+**Estado inicial histórico (12-12-2026):** prototipo de código, **sin compilación en Xcode ni instalación en iPhone**. No está conectado a los Ray-Ban Meta, no accede al micrófono de los lentes ni tiene permiso para escribir eventos técnicos.
 
-## Qué se ha incorporado
+## Incremento 66 — sincronización de observaciones confirmadas
+
+- Solo piloto Preview existente; sin migraciones, sin credenciales persistidas ni cambios de producción.
+- La cola local de la versión 65 conserva UUID, usuario, empresa, OT, caso, sesión y textos originales. Se revisa aproximadamente cada 30 segundos mientras la aplicación está activa o durante la conversación manos libres autorizada que iOS mantiene en ejecución.
+- Cada envío consulta el contexto con el token vigente y valida usuario, empresa, OT y caso. El servidor verifica la sesión original y permite repetir un UUID ya guardado aunque la sesión haya cerrado; una inserción nueva en sesión cerrada se rechaza. No se reasigna el pendiente.
+- Solo se retira un archivo tras respuesta HTTP 200/201 con `guardado: true` y el UUID exacto. Si se pierde la respuesta, se reintenta con el mismo UUID.
+- Sin token o con sesión vencida se conserva la cola. Hace falta iniciar sesión de nuevo; Face ID no sustituye el token. Si no hay autorización sobre un pendiente, queda protegido.
+- El aviso de sincronización se añade a una respuesta normal cuando no se dicta, o se reproduce cuando el micrófono está inactivo; el modo manos libres no se activa automáticamente.
+- El botón de reintento adelanta la próxima revisión; no cambia de empresa, OT ni recupera texto en el dictado actual.
+
+### Pruebas de aceptación en iPhone (solo datos ficticios)
+
+1. Iniciar sesión en piloto, seleccionar OT con sesión activa y comenzar escucha manual.
+2. Confirmar una observación sin red después de validar la OT. Confirmar otra; la primera debe conservarse.
+3. Recuperar internet sin cerrar sesión. Esperar el ciclo de reintento; verificar dos registros únicos en OT Viva y el aviso hablado al terminar el dictado o en la siguiente respuesta.
+4. Interrumpir con llamada, recuperar acceso local y confirmar sin red. Al volver a internet, la cola no se envía hasta iniciar sesión nuevamente.
+5. Si se revoca acceso a una OT o termina su sesión antes del primer envío, comprobar que el pendiente no se reasigna ni se pierde. Repetir la solicitud con el mismo UUID ya guardado debe producir un único evento.
+6. Verificar que el interruptor manos libres sigue siendo manual y que una observación sin confirmar nunca se sincroniza.
+
+## Qué se ha incorporado (estado inicial)
 
 - Punto de entrada iOS SwiftUI: `TralixiaBridgeApp.swift`.
 - Registro de la aplicación con Meta AI, retorno mediante URL y observación de estado: `BridgeHomeView.swift`.

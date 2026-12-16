@@ -28,6 +28,9 @@ struct BridgeHomeView: View {
     @State private var pilotEmail = "piloto@tralixia.example"
     @State private var pilotPassword = ""
     @State private var pilotToken = ""
+    @State private var pilotUserID: UUID?
+    @State private var nextSyncAttempt = Date.distantPast
+    @State private var syncNeedsLogin = false
     @State private var pilotServer = ""
     @State private var pilotCompanies: [BridgeCompany] = []
     @State private var pilotOrders: [BridgeOrder] = []
@@ -112,7 +115,7 @@ struct BridgeHomeView: View {
                 }
                 Section("Empresa y OT · Piloto") {
                     if authorized {
-                        Text("Solo lectura. Utiliza exclusivamente el despliegue de pruebas.")
+                        Text("Solo piloto: las observaciones confirmadas se sincronizan al recuperar internet, con sesión válida.")
                             .font(.footnote)
                         TextField("URL HTTPS de vista previa", text: $pilotServer)
                             .textInputAutocapitalization(.never)
@@ -146,9 +149,9 @@ struct BridgeHomeView: View {
                             Button("Recuperar dictado interrumpido") {
                                 Task { await restoreInterruptedDraft() }
                             }.disabled(voice.busy || pilotRequest != nil || observationSendBusy || pilotOrderID == nil)
-                            Button("Recuperar siguiente observación pendiente") {
-                                Task { await restorePendingObservation() }
-                            }.disabled(voice.busy || pilotRequest != nil || observationSendBusy || pilotOrderID == nil)
+                            Button("Reintentar sincronización de observaciones") {
+                                nextSyncAttempt = .distantPast
+                            }.disabled(pilotRequest != nil || observationSendBusy || syncNeedsLogin)
                             if !pendingStatus.isEmpty { Text(pendingStatus).font(.footnote) }
                         }
                         if !observationContext.isEmpty { Text("Contexto de observación: " + observationContext).font(.footnote) }
@@ -318,6 +321,21 @@ struct BridgeHomeView: View {
                 }
             }
             .task {
+                // Retry even if Wi-Fi is connected but the internet or server is unavailable.
+                while !Task.isCancelled {
+                    if scenePhase == .active || mayContinueInBackground {
+                        await synchronizePendingObservations()
+                        if scenePhase == .active && authorized && registered && bluetoothOutput && !voice.busy && !speech.isSpeaking && !photoBusy,
+                           let notice = voice.takeSyncNotice() {
+                            let utterance = AVSpeechUtterance(string: notice)
+                            utterance.voice = AVSpeechSynthesisVoice(language: "es-CL")
+                            speech.speak(utterance)
+                        }
+                    }
+                    do { try await Task.sleep(for: .seconds(5)) } catch { break }
+                }
+            }
+            .task {
                 for await ids in Wearables.shared.devicesStream() {
                     deviceCount = ids.count
                 }
@@ -371,6 +389,10 @@ struct BridgeHomeView: View {
         observationSubmitted = false
         pilotPassword = ""
         pilotToken = ""
+        pilotUserID = nil
+        nextSyncAttempt = .distantPast
+        syncNeedsLogin = false
+        speech.stopSpeaking(at: .immediate)
         pilotCompanies = []
         pilotOrders = []
         pilotCompanyID = nil
@@ -836,7 +858,7 @@ struct BridgeHomeView: View {
                 try PilotInterruptedStore.remove(id: pending.binding.id)
                 interruptedDraft = nil
                 interruptedStatus = ""
-                pendingStatus = "Este dictado ya está confirmado en cola. Recupera el envío pendiente."
+                pendingStatus = "Este dictado ya está confirmado en cola. Se sincronizará con una sesión válida."
                 return
             }
             observationBinding = pending.binding
@@ -849,37 +871,102 @@ struct BridgeHomeView: View {
         }
     }
 
+    // Only confirmed on-disk payloads are eligible; never read the active voice draft.
     @MainActor
-    private func restorePendingObservation() async {
-        guard authorized, registered, bluetoothOutput, !pilotToken.isEmpty, !voice.busy,
-              !observationSendBusy, pilotRequest == nil,
-              let company = pilotCompanyID, let order = pilotOrderID,
-              let url = URL(string: pilotServer), url.scheme == "https",
+    private func synchronizePendingObservations() async {
+        guard Date() >= nextSyncAttempt, !syncNeedsLogin, authorized, registered, bluetoothOutput,
+              canSyncNow, !offlineLocalMode, !pilotToken.isEmpty,
+              let user = pilotUserID, pilotRequest == nil, !observationSendBusy,
+              let url = pilotObservationURL else { return }
+        nextSyncAttempt = Date().addingTimeInterval(30)
+        let generation = pilotGeneration
+        let token = pilotToken
+        observationSendBusy = true
+        defer { observationSendBusy = false }
+        var sent = 0
+        var retained = 0
+        defer {
+            if validSend(generation: generation, token: token) {
+                if sent > 0 { voice.enqueueSyncNotice(sent) }
+                if sent > 0 || retained > 0 {
+                    pendingStatus = "Sincronizadas: " + String(sent) + " · No confirmadas en este intento: " + String(retained)
+                }
+            }
+        }
+        do {
+            let queue = try PilotPendingStore.all().filter { BridgePendingPolicy.belongsToUser($0.binding, user: user) }
+            guard !queue.isEmpty else { return }
+            let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
+            defer { session.finishTasksAndInvalidate() }
+            for pending in queue {
+                guard validSend(generation: generation, token: token), canSyncNow else { return }
+                do {
+                    try await sendConfirmedPending(pending, url: url, session: session, token: token, generation: generation, automatic: true)
+                    try PilotPendingStore.remove(id: pending.binding.id)
+                    sent += 1
+                } catch BridgeClientError.unauthorized {
+                    retained += 1
+                    // No further POSTs until a fresh authenticated login.
+                    if validSend(generation: generation, token: token) {
+                        syncNeedsLogin = true
+                        pilotStatus = "Sesión vencida. Al terminar el dictado, cierra sesión e inicia nuevamente. Tus observaciones siguen protegidas."
+                    }
+                    return
+                } catch BridgeClientError.forbidden {
+                    retained += 1
+                } catch BridgePendingError.contextMismatch {
+                    retained += 1
+                } catch BridgePendingError.conflict {
+                    retained += 1
+                } catch {
+                    // Transport/unknown failures: stop the batch, preserve all remaining items.
+                    retained += 1
+                    return
+                }
+            }
+        } catch {
+            retained += 1
+        }
+    }
+
+    private var canSyncNow: Bool { scenePhase == .active || mayContinueInBackground }
+
+    private var pilotObservationURL: URL? {
+        guard let url = URL(string: pilotServer), url.scheme == "https",
               url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
               url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
-              url.path.isEmpty || url.path == "/" else { return }
-        let generation = pilotGeneration
-        let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
-        defer { session.finishTasksAndInvalidate() }
-        do {
-            let client = try BridgeCompanyClient(baseURL: url, session: session)
-            let context = try await client.context(accessToken: pilotToken, companyID: company, orderID: order)
-            guard let pending = try PilotPendingStore.all().first(where: {
-                $0.binding.empresa_id == company && $0.binding.ot_id == order && $0.binding.usuario == context.usuario
-            }) else { pendingStatus = "No hay envíos pendientes para esta OT y usuario."; return }
-            guard authorized, registered, bluetoothOutput, pilotGeneration == generation,
-                  pilotCompanyID == company, pilotOrderID == order, !voice.busy,
-                  context.usuario == pending.binding.usuario, context.viva?.caso?.id == pending.binding.caso_id else {
-                return
-            }
-            observationBinding = pending.binding
-            observationSubmitted = false
-            voice.restoreObservation(original: pending.original, cleaned: pending.cleaned)
-            observationContext = "Envío recuperado · OT seleccionada"
-            pendingStatus = "Respaldo recuperado. Inicia conversación y di confirmar observación para reintentar."
-        } catch {
-            if authorized, pilotGeneration == generation { pendingStatus = "No pude recuperar el respaldo. Verifica conexión y permisos." }
-        }
+              url.path.isEmpty || url.path == "/" else { return nil }
+        return url
+    }
+
+    private func validSend(generation: UUID, token: String) -> Bool {
+        !Task.isCancelled && authorized && registered && bluetoothOutput &&
+        pilotGeneration == generation && !token.isEmpty && pilotToken == token && !offlineLocalMode
+    }
+
+    @MainActor
+    private func sendConfirmedPending(_ pending: PilotPendingObservation, url: URL, session: URLSession,
+                                      token: String, generation: UUID, automatic: Bool) async throws {
+        let binding = pending.binding
+        guard validSend(generation: generation, token: token),
+              !automatic || canSyncNow else { throw CancellationError() }
+        let client = try BridgeCompanyClient(baseURL: url, session: session)
+        let context = try await client.context(accessToken: token, companyID: binding.empresa_id, orderID: binding.ot_id)
+        guard validSend(generation: generation, token: token),
+              !automatic || canSyncNow else { throw CancellationError() }
+        // The existing server also checks the original session; it can acknowledge an
+        // already saved UUID even if the session has subsequently closed.
+        guard BridgePendingPolicy.matches(binding, context: context) else { throw BridgePendingError.contextMismatch }
+        var request = URLRequest(url: url.appendingPathComponent("api/bridge/observacion"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(PilotObservationBody(id: binding.id, empresa_id: binding.empresa_id, ot_id: binding.ot_id, caso_id: binding.caso_id, sesion_id: binding.sesion_id, texto: pending.original, texto_depurado: pending.cleaned))
+        let (data, response) = try await session.data(for: request)
+        guard validSend(generation: generation, token: token),
+              !automatic || canSyncNow else { throw CancellationError() }
+        guard let http = response as? HTTPURLResponse else { throw BridgeClientError.invalidResponse }
+        try BridgePendingPolicy.validateReceipt(status: http.statusCode, data: data, id: binding.id)
     }
 
     @MainActor
@@ -891,9 +978,6 @@ struct BridgeHomeView: View {
         if observationSubmitted {
             do { if try PilotPendingStore.read(id: binding.id) == nil { return "La observación ya está guardada." } } catch { return "No pude comprobar el respaldo local." }
         }
-        guard !observationSendBusy else { return "Ya hay un envío en curso." }
-        observationSendBusy = true
-        defer { observationSendBusy = false }
         let original = voice.originalObservation
         let text = voice.lastObservation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !original.isEmpty, original.count <= 4000, !text.isEmpty, text.count <= 4000 else { return "No hay texto válido para guardar." }
@@ -921,35 +1005,30 @@ struct BridgeHomeView: View {
         do { try PilotInterruptedStore.remove(id: binding.id) } catch { interruptedStatus = "Observación en cola; no pude retirar copia del dictado interrumpido." }
         if interruptedDraft?.binding.id == binding.id { interruptedDraft = nil }
         if offlineLocalMode { return "Observación conservada en cola local. Puedes iniciar otra observación." }
-        guard let url = URL(string: pilotServer), url.scheme == "https",
-              url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
-              url.user == nil, url.password == nil, url.port == nil, url.query == nil, url.fragment == nil,
-              url.path.isEmpty || url.path == "/" else { return "Observación conservada localmente. Servidor piloto no disponible." }
+        guard !observationSendBusy, !syncNeedsLogin else {
+            return "Observación confirmada en cola. Se enviará con una sesión válida; puedes continuar."
+        }
+        guard let url = pilotObservationURL else { return "Observación conservada localmente. Servidor piloto no disponible." }
+        observationSendBusy = true
+        defer { observationSendBusy = false }
         let generation = pilotGeneration
+        let token = pilotToken
         let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         do {
-            let client = try BridgeCompanyClient(baseURL: url, session: session)
-            let context = try await client.context(accessToken: pilotToken, companyID: binding.empresa_id, orderID: binding.ot_id)
-            guard !Task.isCancelled, authorized, pilotGeneration == generation, context.usuario == binding.usuario,
-                  context.viva?.caso?.id == binding.caso_id, observationBinding?.id == binding.id else { return "No se pudo verificar el contexto." }
-            var request = URLRequest(url: url.appendingPathComponent("api/bridge/observacion"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
-            request.httpMethod = "POST"
-            request.setValue("Bearer " + pilotToken, forHTTPHeaderField: "Authorization")
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try JSONEncoder().encode(PilotObservationBody(id: binding.id, empresa_id: binding.empresa_id, ot_id: binding.ot_id, caso_id: binding.caso_id, sesion_id: binding.sesion_id, texto: payload.original, texto_depurado: payload.cleaned))
-            let (data, response) = try await session.data(for: request)
-            guard !Task.isCancelled, authorized, pilotGeneration == generation, observationBinding?.id == binding.id else { return "Confirmación interrumpida." }
-            guard let http = response as? HTTPURLResponse, [200,201].contains(http.statusCode),
-                  let receipt = try? JSONDecoder().decode(PilotObservationReceipt.self, from: data),
-                  receipt.guardado, receipt.id == binding.id else {
-                return "No pude confirmar el guardado. El borrador sigue pendiente."
-            }
-            observationSubmitted = true
-            do { try PilotPendingStore.remove(id: binding.id) } catch { return "Observación guardada. No pude retirar el respaldo local; recuperarlo no duplicará el registro." }
+            try await sendConfirmedPending(payload, url: url, session: session, token: token, generation: generation, automatic: false)
+            do { try PilotPendingStore.remove(id: binding.id) }
+            catch { return "Observación guardada. No pude retirar el respaldo local; el reintento no duplicará el registro." }
             return "Observación guardada en OT Viva."
+        } catch BridgeClientError.unauthorized {
+            if validSend(generation: generation, token: token) {
+                syncNeedsLogin = true
+                pilotStatus = "Sesión vencida. Al terminar el dictado, cierra sesión e inicia nuevamente. Tus observaciones siguen protegidas."
+            }
+            return "Observación conservada en cola. Inicia sesión nuevamente cuando termines."
         } catch {
-            return "Observación conservada en la cola local. Puedes iniciar otra observación en esta OT o recuperar un envío pendiente con internet."
+            if validSend(generation: generation, token: token) { nextSyncAttempt = .distantPast }
+            return "Observación conservada en la cola local. Se reintentará con internet y sesión válida."
         }
     }
 
@@ -1009,6 +1088,9 @@ struct BridgeHomeView: View {
                 pilotOrderID = nil
                 pilotOrders = []
                 pilotToken = login.access_token
+                pilotUserID = result.usuario
+                nextSyncAttempt = .distantPast
+                syncNeedsLogin = false
                 pilotCompanies = result.empresas
                 pilotStatus = "Selecciona una empresa."
                 lastActivity = Date()
@@ -1117,6 +1199,7 @@ final class BridgeVoiceLab: ObservableObject {
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-CL"))
     private let speaker = AVSpeechSynthesizer()
+    private var pendingSyncNotice = 0
     private var recognition: SFSpeechRecognitionTask?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var tapInstalled = false
@@ -1452,9 +1535,19 @@ final class BridgeVoiceLab: ObservableObject {
         }
     }
 
+    func enqueueSyncNotice(_ count: Int) { pendingSyncNotice += count }
+
+    func takeSyncNotice() -> String? {
+        guard pendingSyncNotice > 0 else { return nil }
+        let count = pendingSyncNotice
+        pendingSyncNotice = 0
+        return count == 1 ? "Una observación pendiente sincronizada en OT Viva." : String(count) + " observaciones pendientes sincronizadas en OT Viva."
+    }
+
     private func speakReply(_ message: String) {
         status = "Respondiendo"
         reply = message
+        if !dictating, let notice = takeSyncNotice() { reply += " " + notice }
         let session = AVAudioSession.sharedInstance()
         do {
             guard sessionConfigured, engine.isRunning else { fail("Sesión de audio interrumpida"); return }
@@ -1505,6 +1598,7 @@ final class BridgeVoiceLab: ObservableObject {
     }
 
     func clearPilotObservation() {
+        pendingSyncNotice = 0
         lastObservation = ""
         dictationPartial = ""
         lastCommand = ""
@@ -1603,14 +1697,6 @@ private final class PilotNoRedirect: NSObject, URLSessionTaskDelegate, Sendable 
     }
 }
 
-private struct PilotObservationBinding: Codable {
-    let id: UUID
-    let empresa_id: UUID
-    let ot_id: UUID
-    let caso_id: UUID
-    let sesion_id: UUID
-    let usuario: UUID
-}
 private struct PilotObservationBody: Codable {
     let id: UUID
     let empresa_id: UUID
@@ -1621,10 +1707,7 @@ private struct PilotObservationBody: Codable {
     let texto_depurado: String
     let confirmado = true
 }
-private struct PilotObservationReceipt: Decodable {
-    let guardado: Bool
-    let id: UUID
-}
+
 
 
 // Thread-safe snapshot of SDK callbacks. No image data or device identifiers are stored.
