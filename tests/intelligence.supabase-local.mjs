@@ -30,6 +30,34 @@ const uuid = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const A = uuid(1), B = uuid(2), inactive = uuid(3), disabled = uuid(4)
 const payload = (company, value = 4.75) => ({ empresa_id: company, indicador: 'tpm', periodo: '2024-11-01', valor: value, fecha_publicacion: '2024-12-01', referencia: 'Fuente ficticia de prueba' })
 const checked = (result, label) => { assert.ok(!result.error, `${label}: ${result.error?.code ?? result.error?.status ?? 'error'}`); return result.data }
+// bcrypt accepts at most 72 bytes. Two UUIDs plus the prefix were 77 bytes.
+const fixturePassword = () => `Test!${randomUUID()}`
+const summarizeAuthLogs = logs => {
+  const labels = [
+    [/bcrypt|hash(?:ing)? password|password.{0,35}(?:too long|72 bytes|72 characters)/i, 'hash de contraseña / bcrypt'],
+    [/invalid email|email.{0,30}invalid/i, 'dirección de correo no válida'],
+    [/permission denied|insufficient privilege/i, 'permiso SQL insuficiente'],
+    [/relation.{0,120}does not exist|undefined table/i, 'relación SQL no disponible'],
+    [/foreign key|violates.{0,50}constraint/i, 'restricción SQL'],
+    [/duplicate key|already exists/i, 'registro duplicado'],
+    [/connection refused|connection reset|connection timeout/i, 'conexión DB de Auth'],
+    [/database error creating new user/i, 'error de base de datos al crear usuario'],
+  ]
+  const found = labels.filter(([pattern]) => pattern.test(logs)).map(([, label]) => label)
+  const codes = [...new Set([...logs.matchAll(/SQLSTATE[ :]+([0-9A-Z]{5})/gi)].map(m => m[1]))]
+  return [...found, ...codes.map(code => `SQLSTATE ${code}`)]
+}
+function authDiagnostics() {
+  // Read only the ephemeral Auth container. Output categories/codes, not raw logs.
+  const result = spawnSync('docker', ['logs', '--tail', '80', `supabase_auth_${project}`], { cwd: workdir, env, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: 30_000, windowsHide: true })
+  if (result.error || result.status !== 0) { console.error('Diagnóstico Auth local no disponible.'); return }
+  const summary = summarizeAuthLogs(`${result.stdout}\n${result.stderr}`)
+  console.error(`Diagnóstico Auth local (sin secretos): ${summary.join('; ') || 'sin categoría reconocida'}.`)
+}
+const checkedAuth = (result, label) => {
+  if (result.error) authDiagnostics()
+  return checked(result, label)
+}
 const rejected = (result, label) => { assert.ok(result.error, `${label}: la operación debía rechazarse`); assert.ok(['42501','23514'].includes(result.error.code), `${label}: código inesperado ${result.error.code}`) }
 let workdir, started = false, passed = 0
 const docker = (args, opts = {}) => run('docker', args, opts)
@@ -87,14 +115,15 @@ async function main() {
     ['admin_a', A, 'admin', true], ['finance_a', A, 'finanzas', true], ['accounting_a', A, 'administracion_financiera', true], ['admin_b', B, 'admin', true], ['manager', A, 'gerencia', true], ['tech', A, 'tecnico_ot', true], ['inactive_member', A, 'admin', false], ['inactive_company', inactive, 'admin', true], ['disabled_module', disabled, 'admin', true], ['outsider', null, null, false],
   ]) {
     const email = `${name}.${project}@example.invalid`
-    const password = `Test!${randomUUID()}${randomUUID()}`
-    const created = checked(await admin.auth.admin.createUser({ email, password, email_confirm: true }), `Crear usuario ${name}`).user
+    const password = fixturePassword()
+    assert.ok(Buffer.byteLength(password, 'utf8') <= 72, 'Contraseña ficticia superior al límite bcrypt.')
+    const created = checkedAuth(await admin.auth.admin.createUser({ email, password, email_confirm: true }), `Crear usuario ${name}`).user
     assert.ok(created?.id)
     if (company) sql(`insert into public.usuario_empresas values (${statement(created.id)},${statement(company)},${statement(role)},${active});`)
     const c = client(anonKey)
-    const session = checked(await c.auth.signInWithPassword({ email, password }), `Login ${name}`)
+    const session = checkedAuth(await c.auth.signInWithPassword({ email, password }), `Login ${name}`)
     assert.ok(session.session?.access_token)
-    assert.equal(checked(await c.auth.getUser(), `Auth getUser ${name}`).user.id, created.id)
+    assert.equal(checkedAuth(await c.auth.getUser(), `Auth getUser ${name}`).user.id, created.id)
     users[name] = { c, id: created.id }
   }
   pass('Auth real: diez usuarios ficticios, inicio de sesión y getUser')
