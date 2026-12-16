@@ -25,7 +25,7 @@ enum BridgeTechnicalIntent: Equatable {
         if words.suffix(2).elementsEqual(["por", "favor"]) { words.removeLast(2) }
         let command = words.joined(separator: " ")
         switch command {
-        case "asistencia tecnica", "asistente tecnico", "resumen tecnico", "dame un resumen tecnico", "resumen tecnico de la ot",
+        case "verificar asistente", "comprobar asistente", "asistencia tecnica", "asistente tecnico", "resumen tecnico", "dame un resumen tecnico", "resumen tecnico de la ot",
              "que sabemos", "que sabemos hasta ahora", "que sabemos de la falla", "que sabemos hasta ahora de esta falla",
              "que sabemos de esta falla", "que sabemos hasta ahora de la falla", "analisis tecnico":
             return .summary

@@ -705,23 +705,24 @@ struct BridgeHomeView: View {
         do {
             let client = try BridgeCompanyClient(baseURL: url, session: session)
             let selectedCompany = pilotCompanyID
-            if vivaQuery, let intent = technicalQuery {
+            if vivaQuery, technicalQuery != nil {
                 observationReader = nil
                 guard let companyID = selectedCompany, let orderID = pilotOrderID,
                       let user = pilotUserID else { return "Selecciona una OT autorizada primero." }
                 let token = pilotToken
-                let detail = try await client.context(accessToken: token, companyID: companyID, orderID: orderID, technical: true)
+                let assistant = try BridgeAssistantClient(baseURL: url, session: session)
+                let result = try await assistant.validatePilotContext(orderID: orderID, companyID: companyID, userID: user, accessToken: token)
                 guard validSend(generation: generation, token: token),
                       scenePhase != .background || mayContinueInBackground,
-                      pilotCompanyID == companyID, pilotOrderID == orderID,
-                      BridgeObservationReader.permits(context: detail, user: user, company: companyID, order: orderID) else {
+                      pilotCompanyID == companyID, pilotOrderID == orderID, pilotUserID == user else {
                     return "No se pudo verificar el contexto técnico autorizado."
                 }
                 lastActivity = Date()
-                guard let evidence = detail.viva?.asistencia else {
-                    return "Asistencia técnica no disponible. No puedo verificar la evidencia del piloto."
-                }
-                return BridgeTechnicalAssistant.answer(intent, evidence: evidence)
+                return "Contexto del asistente central verificado. " +
+                    String(result.eventos) + " eventos recientes, " +
+                    String(result.decisiones) + " decisiones y " +
+                    String(result.relaciones) + " relaciones visibles. " +
+                    "La inteligencia artificial externa sigue desactivada. No generé un diagnóstico."
             }
             // The detailed endpoint checks membership, OT, case and authenticated user itself.
             // Reading does not need a redundant company-list request before that check.

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
 import { canAccessModuleByRoleAndCompany } from '@/lib/auth/permissions'
+import { loadVivaAssistantCaseData, validateVivaAssistantCaseData } from '@/lib/ot/viva-assistant-context'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -42,7 +43,8 @@ export async function GET(request: NextRequest) {
       ? [{ id: company.id, nombre: company.nombre, rol: membership.rol }] : []
   })
   const technical = request.nextUrl.searchParams.get('asistencia') === '1'
-  if (technical && (!request.nextUrl.searchParams.get('empresa') || !request.nextUrl.searchParams.get('ot'))) return reply({ error: 'Selecciona empresa y OT para consultar asistencia.' }, 400)
+  const validateAssistant = request.nextUrl.searchParams.get('validar_asistente') === '1'
+  if ((technical || validateAssistant) && (!request.nextUrl.searchParams.get('empresa') || !request.nextUrl.searchParams.get('ot'))) return reply({ error: 'Selecciona empresa y OT para consultar asistencia.' }, 400)
   const companyID = request.nextUrl.searchParams.get('empresa')
   if (!companyID) return request.nextUrl.searchParams.has('ot') ? reply({ error: 'Selecciona una empresa.' }, 400) : reply({ usuario: user.id, empresas: allowed, ordenes: [] })
   const selected = allowed.find(c => c.id === companyID)
@@ -58,8 +60,23 @@ export async function GET(request: NextRequest) {
   if (!orders.data?.some(o => o.id === orderID)) return reply({ error: 'OT no autorizada.' }, 403)
   const link = await db.from('asistente_caso_ots').select('caso_id').eq('empresa_id', selected.id).eq('ot_id', orderID).maybeSingle()
   if (link.error) return reply({ error: 'No se pudo consultar OT Viva.' }, 503)
+  if (!link.data && validateAssistant) return reply({ error: 'Primero habilita OT Viva en la orden.' }, 400)
   if (!link.data) return reply({ usuario: user.id, empresas: allowed, ordenes: orders.data || [], viva: { caso: null, sesion: null, eventos: [] } })
   const caseID = link.data.caso_id
+  // Dry run only: same central context loader, RLS-constrained pilot client.
+  // The flag cannot invoke AI, write an event or access the standard environment.
+  if (validateAssistant) {
+    const capacity = await db.from('empresa_capacidades')
+      .select('habilitado').eq('empresa_id', selected.id).eq('capacidad', 'asistente_ia').maybeSingle()
+    if (capacity.error || capacity.data?.habilitado !== false) {
+      return reply({ error: 'No se pudo verificar que la IA del piloto esté desactivada.' }, 503)
+    }
+    const data = await loadVivaAssistantCaseData(db, selected.id, caseID)
+    const counts = validateVivaAssistantCaseData(data, caseID)
+    if (!counts) return reply({ error: 'El contexto central no se pudo verificar.' }, 503)
+    return reply({ usuario: user.id, empresaId: selected.id, otId: orderID, casoId: caseID,
+      estado: 'contexto_validado', iaInvocada: false, ...counts })
+  }
   const [caso, sesion, eventos] = await Promise.all([
     db.from('asistente_casos').select('id,titulo,estado').eq('empresa_id', selected.id).eq('id', caseID).maybeSingle(),
     db.from('asistente_sesiones').select('id,estado,iniciado_at').eq('empresa_id', selected.id).eq('caso_id', caseID).eq('estado','en_curso').maybeSingle(),

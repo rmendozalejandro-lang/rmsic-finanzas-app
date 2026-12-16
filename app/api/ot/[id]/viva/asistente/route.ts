@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { loadVivaAssistantCaseData } from '@/lib/ot/viva-assistant-context'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -144,46 +145,7 @@ export async function POST(
 
     const casoId = casoLinkResp.data.caso_id
 
-    const [casoResp, sesionResp, eventosResp, decisionesResp, relacionesResp] = await Promise.all([
-      admin
-        .from('asistente_casos')
-        .select('id,titulo,descripcion_inicial,estado')
-        .eq('id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .maybeSingle(),
-      admin
-        .from('asistente_sesiones')
-        .select('id,estado,iniciado_at')
-        .eq('caso_id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .eq('estado', 'en_curso')
-        .order('iniciado_at', { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-      admin
-        .from('asistente_eventos')
-        .select('id,tipo_evento,nivel_certeza,autor_tipo,texto_original,ocurrido_at,estado_validacion')
-        .eq('caso_id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .eq('estado', 'activo')
-        // Las respuestas anteriores de IA se mantienen en la trazabilidad, no como evidencia de entrada.
-        .neq('tipo_evento', 'respuesta_ia')
-        .order('ocurrido_at', { ascending: false })
-        .limit(30),
-      admin
-        .from('asistente_decisiones')
-        .select('id,evento_id,actor_tipo,actor_nombre_snapshot,decision,motivo,decidido_at')
-        .eq('caso_id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .order('decidido_at', { ascending: true }),
-      admin
-        .from('asistente_evento_relaciones')
-        .select('id,evento_origen_id,evento_destino_id,tipo_relacion,observacion,created_at,activo')
-        .eq('caso_id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .eq('activo', true)
-        .order('created_at', { ascending: true }),
-    ])
+    const [casoResp, sesionResp, eventosResp, decisionesResp, relacionesResp] = await loadVivaAssistantCaseData(admin, ot.empresa_id, casoId)
 
     if (casoResp.error || !casoResp.data) {
       return jsonError(casoResp.error?.message || 'No se encontró el caso OT Viva.', 404)

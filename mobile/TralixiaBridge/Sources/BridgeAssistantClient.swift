@@ -12,6 +12,20 @@ public struct BridgeAssistantReply: Decodable, Sendable {
     public let casoId: String
 }
 
+/// A successful dry run is not an assistant answer and has no event ID.
+public struct BridgeAssistantValidation: Decodable, Sendable {
+    public let usuario: UUID
+    public let empresaId: UUID
+    public let otId: UUID
+    public let casoId: UUID
+    public let estado: String
+    public let iaInvocada: Bool
+    public let eventos: Int
+    public let decisiones: Int
+    public let relaciones: Int
+    public let limite_eventos: Int
+}
+
 public enum BridgeClientError: Error, LocalizedError, Equatable {
     case invalidConfiguration
     case emptyToken
@@ -85,6 +99,32 @@ public struct BridgeAssistantClient {
         return reply
     }
 
+
+    /// Dry run only, on the authenticated pilot context endpoint.
+    /// No question text, provider call, or event write is required.
+    public func validatePilotContext(orderID: UUID, companyID: UUID, userID: UUID, accessToken: String) async throws -> BridgeAssistantValidation {
+        let url = baseURL.appendingPathComponent("api").appendingPathComponent("bridge").appendingPathComponent("context")
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { throw BridgeClientError.invalidConfiguration }
+        components.queryItems = [
+            URLQueryItem(name: "empresa", value: companyID.uuidString.lowercased()),
+            URLQueryItem(name: "ot", value: orderID.uuidString.lowercased()),
+            URLQueryItem(name: "validar_asistente", value: "1")
+        ]
+        guard let target = components.url else { throw BridgeClientError.invalidConfiguration }
+        var request = URLRequest(url: target)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 20
+        let data = try await perform(request, token: accessToken)
+        guard let result = try? JSONDecoder().decode(BridgeAssistantValidation.self, from: data),
+              result.estado == "contexto_validado", !result.iaInvocada,
+              result.limite_eventos == 30, (0...30).contains(result.eventos),
+              result.decisiones >= 0, result.relaciones >= 0 else { throw BridgeClientError.invalidResponse }
+        guard result.usuario == userID, result.empresaId == companyID, result.otId == orderID else {
+            throw BridgeClientError.contextMismatch
+        }
+        return result
+    }
+
     /// Devuelve los bytes MP3; la aplicación iOS gestionará AVAudioSession,
     /// interrupciones de llamadas y la salida Bluetooth de los lentes.
     public func speech(orderID: UUID, text: String, accessToken: String) async throws -> Data {
@@ -98,10 +138,6 @@ public struct BridgeAssistantClient {
     }
 
     private func post(orderID: UUID, endpoint: String, body: Data, token: String) async throws -> Data {
-        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !token.isEmpty, !token.contains("\n"), !token.contains("\r") else {
-            throw BridgeClientError.emptyToken
-        }
         let url = baseURL
             .appendingPathComponent("api")
             .appendingPathComponent("ot")
@@ -111,10 +147,19 @@ public struct BridgeAssistantClient {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 45
-        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         request.httpBody = body
+        return try await perform(request, token: token)
+    }
+
+    private func perform(_ original: URLRequest, token: String) async throws -> Data {
+        let token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !token.isEmpty, !token.contains("\n"), !token.contains("\r") else {
+            throw BridgeClientError.emptyToken
+        }
+        var request = original
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
 
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw BridgeClientError.invalidResponse }

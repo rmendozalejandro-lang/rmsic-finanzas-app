@@ -2,6 +2,13 @@
 
 **Estado inicial histórico (12-12-2026):** prototipo de código, **sin compilación en Xcode ni instalación en iPhone**. No está conectado a los Ray-Ban Meta, no accede al micrófono de los lentes ni tiene permiso para escribir eventos técnicos.
 
+## Incremento 70 — verificación de integración central (sin IA)
+
+- En el piloto, «Verificar asistente» o «Resumen técnico» usa `BridgeAssistantClient.validatePilotContext` y el endpoint de contexto autenticado con `validar_asistente=1`. No va al proveedor externo, no genera una respuesta técnica ni escribe registros.
+- El backend comparte exactamente las consultas de lectura del asistente de OT Viva mediante `loadVivaAssistantCaseData`. El endpoint piloto conserva la lista de OT permitidas, comprueba que la capacidad IA siga desactivada, exige que todas las lecturas del caso estén disponibles y devuelve solamente identificadores de alcance, recuentos y confirmación de que no invocó IA. La respuesta no se utiliza si cambian usuario/empresa/OT/sesión durante la consulta.
+- Los recuentos describen filas visibles en la muestra (hasta 30 eventos, no toda la historia). No son diagnósticos. No hay motor de asistencia técnica adicional activado en el flujo de voz; los comandos de lectura y observaciones anteriores se conservan.
+- El siguiente paso será habilitar un proveedor únicamente con autorización y aislamiento de entorno, tras comprobar esta ruta en iPhone.
+
 ## Preparación incremento 70 — integración del asistente central
 
 - Reutilización de `BridgeAssistantClient.ask` y contrato real `POST /api/ot/{id}/viva/asistente`; `askAuthorized` verifica que la empresa y caso devueltos correspondan al contexto autorizado y que exista identificador de trazabilidad UUID. Esto complementa, no reemplaza, los controles del servidor.
