@@ -20,7 +20,8 @@ const project = `intelligence-local-${randomUUID().replaceAll('-', '').slice(0, 
 const container = `supabase_db_${project}`
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(SUPABASE_|NEXT_PUBLIC_SUPABASE_|PG[A-Z_]*$|DATABASE_URL$|DB_URL$)/i.test(k)))
 // CLI and Docker never read .env or config from the repository: cwd is disposable.
-const isLocalDocker = host => /^unix:\/\/\//.test(host) || /^npipe:\/\/\/\.\/pipe\//i.test(host)
+// Docker Desktop for Windows reports npipe:////./pipe/dockerDesktopLinuxEngine.
+const isLocalDocker = host => /^unix:\/\/\//.test(host) || /^npipe:\/{3,4}\.\/pipe\/[\w.-]+$/i.test(host)
 const isLocalApi = value => {
   try { const u = new URL(value); return u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname) && u.port === '54321' && u.pathname === '/' && !u.username && !u.password && !u.search && !u.hash } catch { return false }
 }
