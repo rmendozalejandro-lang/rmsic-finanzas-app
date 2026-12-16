@@ -36,6 +36,7 @@ for select to authenticated using (
   exists (
     select 1 from public.usuario_empresas ue
     join public.empresa_modulos em on em.empresa_id = ue.empresa_id
+    join public.empresas e on e.id = ue.empresa_id and e.activa = true
     where ue.empresa_id = intelligence_macro_observaciones.empresa_id
       and ue.usuario_id = (select auth.uid()) and ue.activo = true
       and ue.rol in ('admin','administracion_financiera','finanzas','gerencia')
@@ -51,6 +52,7 @@ for insert to authenticated with check (
   and exists (
     select 1 from public.usuario_empresas ue
     join public.empresa_modulos em on em.empresa_id = ue.empresa_id
+    join public.empresas e on e.id = ue.empresa_id and e.activa = true
     where ue.empresa_id = intelligence_macro_observaciones.empresa_id
       and ue.usuario_id = (select auth.uid()) and ue.activo = true
       and ue.rol in ('admin','administracion_financiera','finanzas')

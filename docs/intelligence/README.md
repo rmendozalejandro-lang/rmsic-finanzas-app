@@ -26,6 +26,15 @@ La propuesta SQL está deliberadamente en `supabase/proposed-migrations/intellig
 - Datos mensuales pueden publicarse con rezago y revisarse. No inferir tasas comerciales a partir de TPM. Las expectativas son encuesta, no dato realizado.
 
 ## Pruebas y liberación
-Ejecutar `node --experimental-strip-types --test tests/intelligence.test.mjs` (Node 22.13+). Validar en la copia de desarrollo con dependencias instaladas `npm run build` y lint de archivos cambiados.
+Ejecutar `npm run test:intelligence` (Node 22.13+) y `npm run test:intelligence:rls`. Validar en la copia de desarrollo con dependencias instaladas `npm run build` y lint de archivos cambiados.
 Prueba de integración RLS requerida antes de liberar: con dos empresas A/B y usuarios diferentes, comprobar lectura e inserción A para administrador/finanzas, gerencia solo lectura, denegación de B por usuario A, denegación de usuario inactivo, cobranzas, técnico y empresa cuyo financiero está deshabilitado, denegación de anon, update/delete y columnas de auditoría; comprobar que un nuevo registro conserva el anterior. Verificar también cambio de empresa mientras se carga historial, mes sin registros, error de esquema no instalado, fechas fuera de rango y registro de corrección.
 No se han aplicado cambios a ninguna instancia; no hay credenciales, datos reales cargados ni programación de descargas. El PR debe permanecer borrador y no fusionarse sin aprobación.
+
+## Validación gratuita en PostgreSQL local (PGlite)
+
+`npm ci` y luego `npm run test:intelligence` y `npm run test:intelligence:rls`.
+La dependencia PGlite está fijada en devDependencies y ejecuta un motor PostgreSQL embebido en memoria: no requiere Docker, credenciales, servidor ni un proyecto Supabase adicional. El test aplica la propuesta SQL real exclusivamente en esa base efímera y utiliza empresas y usuarios ficticios. Simula auth.uid() y las políticas SELECT de membresía, empresa y módulo observadas para usuarios normales; no usa el servicio Auth/PostgREST real ni reproduce todas las políticas y mecanismos de producción.
+
+La propuesta exige también `empresas.activa = true` tanto en SELECT como en INSERT, y la página filtra empresas activas. Se valida acceso cruzado, lectura de gerencia, escritura financiera, rechazo de empresas/membresías inactivas, módulos deshabilitados, usuarios sin acceso, anonimato, bloqueo de UPDATE/DELETE, campos de auditoría, restricciones de fecha/valor y revocación dinámica. La conservación de registros permanece intacta.
+
+Antes de autorizar una migración remota: examinar permisos reales, validar el flujo Auth/PostgREST y la interfaz con una configuración de prueba que no apunte a producción. Las pruebas embebidas no equivalen a una prueba de integración extremo a extremo de Supabase. No ejecutar la propuesta en producción ni fusionar sin aprobación.

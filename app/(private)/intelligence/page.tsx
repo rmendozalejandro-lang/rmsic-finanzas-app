@@ -42,7 +42,7 @@ function CompanyIntelligence({ companyId }: { companyId: string }) {
       const [membership, modules, company] = await Promise.all([
         supabase.from('usuario_empresas').select('rol').eq('usuario_id', user.id).eq('empresa_id', companyId).eq('activo', true).maybeSingle(),
         supabase.from('empresa_modulos').select('modulo').eq('empresa_id', companyId).eq('habilitado', true),
-        supabase.from('empresas').select('nombre').eq('id', companyId).maybeSingle(),
+        supabase.from('empresas').select('nombre').eq('id', companyId).eq('activa', true).maybeSingle(),
       ])
       if (cancelled) return
       const role = membership.data?.rol
