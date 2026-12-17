@@ -2018,18 +2018,7 @@ private enum PilotPendingStore {
 }
 
 
-private enum BridgeObservationIntent {
-    static func startsDictation(_ text: String) -> Bool {
-        let words = text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
-            .lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }
-        let command = words.first == "tralixia" ? Array(words.dropFirst()).joined(separator: " ") : words.joined(separator: " ")
-        let verbs = ["iniciar", "inicia", "inicie", "comenzar", "comienza", "empezar", "empieza", "registrar", "registra", "dictar", "dicta", "agregar", "agrega", "nueva"]
-        let targets = ["observacion", "otra observacion", "una observacion", "una nueva observacion", "nueva observacion", "observacion tecnica", "otra observacion tecnica", "dictado"]
-        return verbs.contains { verb in targets.contains { target in command == verb + " " + target || command == verb + " " + target + " por favor" } } || command == "otra observacion"
-    }
-}
-
-private enum PilotInterruptedStore {
+private private enum PilotInterruptedStore {
     private static func location() throws -> URL {
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         var directory = root.appendingPathComponent("PilotDraft", isDirectory: true)
