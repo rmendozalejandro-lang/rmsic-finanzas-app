@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { GET as verifyContext } from '../context/route'
 import { loadVivaAssistantCaseData, validateVivaAssistantCaseData } from '@/lib/ot/viva-assistant-context'
 import { generateVivaAssistantReply } from '@/lib/ot/viva-assistant-engine'
-import { pilotFixture, pilotQuestion, matchesPilotFixture, isSyntheticEvidence } from '@/lib/ot/bridge-pilot-assistant'
+import { pilotFixture, parsePilotQuery, matchesPilotFixture, isSyntheticEvidence } from '@/lib/ot/bridge-pilot-assistant'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -25,13 +25,14 @@ export async function POST(request: NextRequest) {
   if (!token) return reply({ error: 'Sesión requerida.' }, 401)
   try {
     const raw = await request.text()
-    if (raw.length > 1024) return reply({ error: 'Consulta no permitida.' }, 400)
+    if (raw.length > 4096) return reply({ error: 'Consulta no permitida.' }, 400)
     let body
     try { body = JSON.parse(raw) } catch { return reply({ error: 'Consulta no válida.' }, 400) }
-    const pregunta = pilotQuestion(body?.intencion)
-    if (!pregunta || !matchesPilotFixture(body?.empresa_id, body?.ot_id, body?.caso_id) ||
-        Object.keys(body).some(k => !['empresa_id','ot_id','caso_id','intencion'].includes(k)))
+    if (!matchesPilotFixture(body?.empresa_id, body?.ot_id, body?.caso_id))
       return reply({ error: 'IA solo disponible en la OT 71 ficticia del piloto.' }, 403)
+    const query = parsePilotQuery(body)
+    if (!query) return reply({ error: 'Consulta de prueba no permitida. Usa solo datos ficticios, sin datos personales ni credenciales.' }, 400)
+    const { pregunta } = query
     const { empresa_id: empresaId, ot_id: otId, caso_id: casoId } = body
     // Reuse the established authorization and RLS-scoped dry run.
     const checkURL = new URL('/api/bridge/context', request.url)
@@ -72,6 +73,7 @@ export async function POST(request: NextRequest) {
       ot: { id: otId, empresa_id: empresaId, folio: 71, titulo: pilotFixture.title,
         descripcion_solicitud: 'Ejercicio sintético sin equipos ni clientes reales.' },
       pregunta, caso: caso.data, eventos: eventos.data, decisiones: [], relaciones: [],
+      syntheticPilot: query.abierta,
       openAiKey, openAiModel: process.env.OPENAI_MODEL || 'gpt-5.5'
     })
     return reply({ usuario: scope.usuario, empresaId, otId, casoId, respuesta, iaInvocada: true })

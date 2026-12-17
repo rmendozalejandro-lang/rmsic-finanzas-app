@@ -1,4 +1,4 @@
-// Explicit synthetic scope and fixed questions. Never forward a voice transcript to AI in v71.
+// Explicit synthetic scope. V73 adds opt-in open questions in this fixture only.
 export const pilotFixture = {
   "company": "10000000-0000-4000-8000-000000000001",
   "order": "71000000-0000-4000-8000-000000000001",
@@ -38,4 +38,32 @@ export function isSyntheticEvidence(events: readonly Evidence[], decisions: read
   return events.length === pilotFixture.events.length && decisions.length === 0 && relations.length === 0 &&
     pilotFixture.events.every(expected => events.some(e => e.id === expected.id && e.texto_original === expected.text &&
       e.tipo_evento === 'observacion' && e.autor_tipo === 'humano' && e.nivel_certeza === null && e.estado_validacion === null))
+}
+
+// The consent flag is explicit, never inferred from a voice transcript. These
+// checks reduce accidental disclosure but cannot establish that arbitrary text
+// is fictional; the informed pilot operator must use only synthetic questions.
+export type PilotQuery = { pregunta: string; abierta: boolean }
+export function parsePilotQuery(body: unknown): PilotQuery | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null
+  const b = body as Record<string, unknown>
+  if (!matchesPilotFixture(b.empresa_id,b.ot_id,b.caso_id)) return null
+  const common = ['empresa_id','ot_id','caso_id']
+  if (Object.hasOwn(b, 'intencion')) {
+    if (Object.keys(b).some(k => ![...common, 'intencion'].includes(k))) return null
+    const pregunta = pilotQuestion(b.intencion)
+    return pregunta ? { pregunta, abierta: false } : null
+  }
+  if (Object.keys(b).some(k => ![...common, 'pregunta', 'consulta_ficticia'].includes(k)) ||
+      b.consulta_ficticia !== true || typeof b.pregunta !== 'string') return null
+  const pregunta = b.pregunta.trim()
+  if (!pregunta || pregunta.length > 1000 || /[\u0000-\u001F\u007F]/.test(pregunta)) return null
+  if (!/^(?:(?:hey|oye)[\s,]+)?tralixia\b[\s,.:;!?¿¡]+\S/i.test(pregunta)) return null
+  // Block common obvious personal identifiers and credential patterns.
+  // No blanket number filter: voltage, current, units and measurements remain intact.
+  if (/[\w.+-]+@[\w.-]+\.[a-z]{2,}/i.test(pregunta) ||
+      /\b\d{1,2}\.\d{3}\.\d{3}-[\dkK]\b/.test(pregunta) ||
+      /\+56[\s-]*9(?:[\s-]*\d){8}\b/.test(pregunta) ||
+      /\b(?:contrase(?:ña|na)|password|api[ _-]?key|token|clave secreta)\s*[:=]/i.test(pregunta)) return null
+  return { pregunta, abierta: true }
 }

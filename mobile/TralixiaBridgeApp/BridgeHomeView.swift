@@ -59,6 +59,7 @@ struct BridgeHomeView: View {
 
     @State private var continuous = true
     @State private var handsFree = false
+    @State private var openPilotQuestions = false
     @AppStorage("bridgePauseMs") private var pauseMs = 3500
     @AppStorage("bridgeAdaptivePacing") private var adaptivePacing = true
     @StateObject private var voice = BridgeVoiceLab()
@@ -209,7 +210,15 @@ struct BridgeHomeView: View {
                     Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
                         .font(.footnote)
                     if authorized && !pilotToken.isEmpty {
-                        Text("Asistencia técnica de solo lectura: di resumen técnico, consultar hechos, mediciones, hipótesis, decisiones o pendientes.").font(.footnote).foregroundStyle(.secondary)
+                        if BridgeOpenPilotQuestion.matchesScope(companyID: pilotCompanyID, orderID: pilotOrderID) {
+                            Toggle("Consultas abiertas · OT ficticia", isOn: $openPilotQuestions)
+                                .disabled(voice.busy || offlineLocalMode)
+                            Text("Al activar, autorizas enviar a OpenAI el texto completo de las preguntas dirigidas a Tralixia sobre la OT 71 ficticia. No dictes nombres, datos de clientes, credenciales ni información real. Comienza cada consulta con Tralixia. Las observaciones y comandos de control conservan su flujo local.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        } else {
+                            Text("Asistencia técnica de solo lectura. Las consultas abiertas de IA están limitadas a la OT 71 ficticia.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                     Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
                     Toggle("Modo manos libres con pantalla bloqueada", isOn: $handsFree)
@@ -240,7 +249,7 @@ struct BridgeHomeView: View {
                         speech.stopSpeaking(at: .immediate)
                         guard authorized else { lockAccess(); return }
                         lastActivity = Date()
-                        voice.start(continuous: continuous, pauseMs: pauseMs, adaptive: adaptivePacing, commandHandler: handlePilotCommand)
+                        voice.start(continuous: continuous, pauseMs: pauseMs, adaptive: adaptivePacing, openQuestions: openPilotQuestions, commandHandler: handlePilotCommand)
                     }
                     .disabled(voice.busy || !authorized)
                     Button("Iniciar observación técnica") {
@@ -292,8 +301,9 @@ struct BridgeHomeView: View {
                 if phase == .active && authorizationUntil != nil && (!authorized || !registered || !bluetoothOutput) { lockAccess() }
             }
             .onDisappear { lockAccess() }
-            .onChange(of: pilotCompanyID) { _, _ in observationReader = nil }
-            .onChange(of: pilotOrderID) { _, _ in observationReader = nil }
+            .onChange(of: pilotCompanyID) { _, _ in observationReader = nil; openPilotQuestions = false }
+            .onChange(of: pilotOrderID) { _, _ in observationReader = nil; openPilotQuestions = false }
+            .onChange(of: pilotToken) { _, _ in openPilotQuestions = false }
             .onChange(of: voice.busy) { _, busy in
                 if !busy && scenePhase == .background { lockAccess() }
             }
@@ -385,6 +395,7 @@ struct BridgeHomeView: View {
 
     @MainActor
     private func clearPilotContext() {
+        openPilotQuestions = false
         photoPreview = nil
         handsFree = false
         pilotGeneration = UUID()
@@ -613,7 +624,10 @@ struct BridgeHomeView: View {
             .replacingOccurrences(of: "o te", with: "ot")
             .replacingOccurrences(of: "o t", with: "ot")
             .replacingOccurrences(of: "r m s i c", with: "rmsic")
-        let exact = command.hasPrefix("tralixia ") ? String(command.dropFirst(9)) : command
+        let exact: String
+        if command.hasPrefix("tralixia ") { exact = String(command.dropFirst(9)) }
+        else if command.hasPrefix("hey tralixia ") || command.hasPrefix("oye tralixia ") { exact = String(command.dropFirst(13)) }
+        else { exact = command }
         let navigation = BridgeReadingAction.navigation(exact)
         if navigation == .stop {
             observationReader = nil
@@ -647,31 +661,36 @@ struct BridgeHomeView: View {
             return "Borrador descartado."
         }
         let words = command.split(separator: " ").map(String.init)
-        let selection = words.contains(where: { ["seleccionar", "selecciona", "seleccione", "elige", "elegir", "abrir", "abre", "cambiar", "cambia"].contains($0) })
+        let rawOpen = BridgeOpenPilotQuestion.candidate(text, enabled: openPilotQuestions && !pilotToken.isEmpty && !offlineLocalMode,
+            dictating: voice.dictating, companyID: pilotCompanyID, orderID: pilotOrderID)
         let orderMention = words.contains("ot") || words.contains("orden") || words.contains("ordenes")
         let companyMention = words.contains("empresa") || words.contains("empresas") || words.contains("rmsic") || words.contains("industrial")
+        let selectionVerb = words.contains(where: { ["seleccionar", "selecciona", "seleccione", "elige", "elegir", "abrir", "abre", "cambiar", "cambia"].contains($0) })
+        let selection = selectionVerb && (rawOpen == nil || orderMention || companyMention)
         let orderSelect = selection && orderMention && !companyMention
         let companySelect = selection && companyMention && !orderMention
         let current = command.contains("en que ot") || command.contains("en que orden") || command.contains("ot activa") || command.contains("orden activa") || command.contains("ot estoy")
         let companyList = words.contains("empresas") && !selection
-        let orderList = orderMention && !selection && !current && BridgeTechnicalIntent.parse(command) == nil && (words.contains("disponibles") || words.contains("tengo") || words.contains("listar") || words.contains("lista") || words.contains("ordenes"))
+        let orderList = orderMention && !selection && !current && rawOpen == nil && BridgeTechnicalIntent.parse(command) == nil && (words.contains("disponibles") || words.contains("tengo") || words.contains("listar") || words.contains("lista") || words.contains("ordenes"))
         let dictation = BridgeObservationIntent.startsDictation(command)
-        let vivaTime = command.contains("cuanto tiempo") || command.contains("cuanto llevamos") || command.contains("tiempo transcurrido") || command.contains("horas llevamos")
+        let vivaTime = (rawOpen == nil && command.contains("cuanto tiempo")) || command.contains("cuanto llevamos") || command.contains("tiempo transcurrido") || command.contains("horas llevamos") || command.contains("cuanto tiempo llevamos")
         let vivaSession = command.contains("sesion tecnica") || command.contains("sesion activa") || command.contains("sesion abierta")
-        let technicalQuery = !dictation && !voice.dictating && !selection && !companyList && !orderList && !current &&
-            !vivaTime && !vivaSession && navigation == nil ? BridgeTechnicalIntent.parse(command) : nil
-        let readingQuery = !dictation && !selection && technicalQuery == nil ? (navigation ?? BridgeReadingAction.query(exact)) : nil
-        // A recognized but ambiguous technical question needs verbal clarification,
-        // not a fallback query or an accidental charge. Existing reading/navigation wins.
-        if technicalQuery == nil, readingQuery == nil, !dictation, !voice.dictating, !selection,
-           !companyList, !orderList, !current, !vivaTime, !vivaSession,
+        let canAsk = !dictation && !voice.dictating && !selection && !companyList && !orderList && !current &&
+            !vivaTime && !vivaSession && navigation == nil
+        let localReading = navigation ?? BridgeReadingAction.query(exact)
+        // Explicit reading commands and existing OT operations retain priority.
+        // Otherwise an opted-in directed utterance is sent verbatim, not classified.
+        let openQuestion = canAsk ? rawOpen : nil
+        let technicalQuery = canAsk && openQuestion == nil ? BridgeTechnicalIntent.parse(command) : nil
+        let readingQuery = !dictation && !selection && technicalQuery == nil && openQuestion == nil ? localReading : nil
+        if openQuestion == nil, technicalQuery == nil, readingQuery == nil, canAsk,
            BridgeTechnicalIntent.needsClarification(command) {
-            return "Necesito que me indiques un tema a la vez: mediciones, hallazgos, causas, decisiones o verificaciones pendientes."
+            return "Si estás en la OT ficticia 71, activa Consultas abiertas y comienza la pregunta con Tralixia. También puedes consultar un tema a la vez."
         }
         if dictation || selection { observationReader = nil }
         let vivaEvents = !dictation && (readingQuery != nil || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos") || command.contains("que hemos hecho"))
         let vivaSummary = command.contains("contexto") || command.contains("resumen") || command.contains("ot viva") || command.contains("como va la intervencion")
-        let vivaQuery = !dictation && !selection && !companyList && (technicalQuery != nil || vivaTime || vivaSession || vivaEvents || vivaSummary)
+        let vivaQuery = !dictation && !selection && !companyList && (openQuestion != nil || technicalQuery != nil || vivaTime || vivaSession || vivaEvents || vivaSummary)
         guard companyList || companySelect || orderList || orderSelect || current || dictation || vivaQuery else {
             if selection || orderMention || companyMention { return "No pude interpretar la selección. Indica una empresa o el número de la orden de trabajo." }
             return nil
@@ -713,7 +732,7 @@ struct BridgeHomeView: View {
         do {
             let client = try BridgeCompanyClient(baseURL: url, session: session)
             let selectedCompany = pilotCompanyID
-            if vivaQuery, let technical = technicalQuery {
+            if vivaQuery && (openQuestion != nil || technicalQuery != nil) {
                 observationReader = nil
                 guard let companyID = selectedCompany, let orderID = pilotOrderID,
                       let user = pilotUserID else { return "Selecciona una OT autorizada primero." }
@@ -737,18 +756,27 @@ struct BridgeHomeView: View {
                       result.casoId.uuidString.lowercased() == "71000000-0000-4000-8000-000000000002" else {
                     return "La inteligencia artificial del piloto solo está habilitada en RMSIC, OT 71 ficticia. No envié información."
                 }
-                let intent: BridgePilotIntent
-                switch technical {
-                case .summary: intent = .summary
-                case .facts: intent = .facts
-                case .measurements: intent = .measurements
-                case .hypotheses: intent = .hypotheses
-                case .decisions: intent = .decisions
-                case .pending: intent = .pending
-                }
                 do {
-                    let answer = try await assistant.askPilot(orderID: orderID, companyID: companyID,
-                        caseID: result.casoId, userID: user, intent: intent, accessToken: token)
+                    let answer: BridgePilotReply
+                    if let question = openQuestion {
+                        guard openPilotQuestions, BridgeOpenPilotQuestion.matchesScope(companyID: companyID, orderID: orderID),
+                              result.casoId == BridgeOpenPilotQuestion.vivaCase else { return nil }
+                        answer = try await assistant.askPilotOpen(orderID: orderID, companyID: companyID,
+                            caseID: result.casoId, userID: user, question: question, consent: openPilotQuestions, accessToken: token)
+                    } else {
+                        guard let technical = technicalQuery else { return nil }
+                        let intent: BridgePilotIntent
+                        switch technical {
+                        case .summary: intent = .summary
+                        case .facts: intent = .facts
+                        case .measurements: intent = .measurements
+                        case .hypotheses: intent = .hypotheses
+                        case .decisions: intent = .decisions
+                        case .pending: intent = .pending
+                        }
+                        answer = try await assistant.askPilot(orderID: orderID, companyID: companyID,
+                            caseID: result.casoId, userID: user, intent: intent, accessToken: token)
+                    }
                     guard validSend(generation: generation, token: token),
                           scenePhase != .background || mayContinueInBackground,
                           pilotCompanyID == companyID, pilotOrderID == orderID, pilotUserID == user else { return nil }
@@ -1349,6 +1377,7 @@ final class BridgeVoiceLab: ObservableObject {
     private var dictationPartial = ""
     private var pauseMs = 3500
     private var adaptivePacing = true
+    private var openQuestions = false
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-CL"))
     private let speaker = AVSpeechSynthesizer()
@@ -1371,12 +1400,13 @@ final class BridgeVoiceLab: ObservableObject {
     private var restartTask: Task<Void, Never>?
     private var conversationLimit: TimeInterval { continuous ? 1800 : 120 }
 
-    func start(continuous: Bool = false, pauseMs: Int = 3500, adaptive: Bool = true, dictation: Bool = false, commandHandler: (@MainActor (String) async -> String?)? = nil) {
+    func start(continuous: Bool = false, pauseMs: Int = 3500, adaptive: Bool = true, dictation: Bool = false, openQuestions: Bool = false, commandHandler: (@MainActor (String) async -> String?)? = nil) {
         guard !busy else { return }
         self.continuous = continuous
         self.commandHandler = commandHandler
         self.pauseMs = min(6000, max(1800, pauseMs))
         self.adaptivePacing = adaptive
+        self.openQuestions = openQuestions
         lastLatency = nil
         speaker.delegate = timingDelegate
         dictating = dictation
@@ -1529,7 +1559,7 @@ final class BridgeVoiceLab: ObservableObject {
     private func scheduleEndpoint(token: UUID) {
         endpointTimer?.cancel()
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let delay = BridgeVoicePacing.endpointMilliseconds(text: transcript, dictating: dictating, adaptive: adaptivePacing, manual: pauseMs)
+        let delay = BridgeVoicePacing.endpointMilliseconds(text: transcript, dictating: dictating, adaptive: adaptivePacing, manual: pauseMs, openQuestions: openQuestions)
         endpointTimer = Task { [weak self] in
             guard let self else { return }
             do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }

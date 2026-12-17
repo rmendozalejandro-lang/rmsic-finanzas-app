@@ -3,7 +3,7 @@ import Foundation
 // Only complete, read-only commands get the short endpoint. This never grants
 // permission or dispatches an action: the existing command handler still does that.
 enum BridgeVoicePacing {
-    static func endpointMilliseconds(text: String, dictating: Bool, adaptive: Bool, manual: Int) -> Int {
+    static func endpointMilliseconds(text: String, dictating: Bool, adaptive: Bool, manual: Int, openQuestions: Bool = false) -> Int {
         let selected = min(6000, max(1800, manual))
         if dictating { return max(3500, selected) }
         guard adaptive else { return selected }
@@ -15,6 +15,7 @@ enum BridgeVoicePacing {
             ["ultima observacion", "leer observaciones", "lee observaciones", "me escuchas"].contains(command) {
             return 1200
         }
+        if openQuestions && BridgeOpenPilotQuestion.invoked(text) && !BridgeTechnicalIntent.isVerification(text) { return max(3500, selected) }
         if BridgeTechnicalIntent.parseExact(command) != nil { return 1800 }
         if ["en que ot estoy", "en que orden estoy", "ot activa", "contexto tecnico", "resumen de ot viva", "cuanto tiempo llevamos", "cuales son las ultimas observaciones", "cuales son las ultimas observaciones de la ot"].contains(command) {
             return 1800

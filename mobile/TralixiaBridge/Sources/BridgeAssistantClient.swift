@@ -45,6 +45,7 @@ public enum BridgeClientError: Error, LocalizedError, Equatable {
     case invalidOrderID
     case emptyQuestion
     case questionTooLong
+    case pilotQuestionTooLong
     case emptySpeech
     case speechTooLong
     case unauthorized
@@ -60,6 +61,7 @@ public enum BridgeClientError: Error, LocalizedError, Equatable {
         case .invalidOrderID: return "Selecciona una OT válida."
         case .emptyQuestion: return "Dicta una consulta antes de enviarla."
         case .questionTooLong: return "La consulta supera los 4.000 caracteres."
+        case .pilotQuestionTooLong: return "La consulta ficticia supera los 1.000 caracteres. Reformúlala sin datos reales."
         case .emptySpeech: return "No hay texto para reproducir."
         case .speechTooLong: return "La respuesta hablada supera los 3.500 caracteres."
         case .unauthorized: return "La sesión no es válida. Vuelve a iniciar sesión."
@@ -141,14 +143,39 @@ public struct BridgeAssistantClient {
     /// Only a fixed intent is sent, never a raw speech transcript.
     public func askPilot(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,
                          intent: BridgePilotIntent, accessToken: String) async throws -> BridgePilotReply {
+        let body = try JSONEncoder().encode(PilotQuestionBody(
+            empresa_id: companyID.uuidString.lowercased(), ot_id: orderID.uuidString.lowercased(),
+            caso_id: caseID.uuidString.lowercased(), intencion: intent))
+        return try await pilotReply(orderID: orderID, companyID: companyID, caseID: caseID, userID: userID,
+                                    body: body, accessToken: accessToken)
+    }
+
+    /// Explicitly opted-in, fictional, raw questions only. No free text is sent
+    /// on any other company/order/case, even if called outside the view.
+    public func askPilotOpen(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,
+                             question: String, consent: Bool, accessToken: String) async throws -> BridgePilotReply {
+        guard consent, BridgeOpenPilotQuestion.matchesScope(companyID: companyID, orderID: orderID),
+              caseID == BridgeOpenPilotQuestion.vivaCase else { throw BridgeClientError.forbidden }
+        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw BridgeClientError.emptyQuestion }
+        guard text.utf16.count <= 1000 else { throw BridgeClientError.pilotQuestionTooLong }
+        guard BridgeOpenPilotQuestion.candidate(text, enabled: consent, dictating: false,
+              companyID: companyID, orderID: orderID) != nil else { throw BridgeClientError.forbidden }
+        let body = try JSONEncoder().encode(PilotOpenQuestionBody(
+            empresa_id: companyID.uuidString.lowercased(), ot_id: orderID.uuidString.lowercased(),
+            caso_id: caseID.uuidString.lowercased(), pregunta: text, consulta_ficticia: true))
+        return try await pilotReply(orderID: orderID, companyID: companyID, caseID: caseID, userID: userID,
+                                    body: body, accessToken: accessToken)
+    }
+
+    private func pilotReply(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,
+                            body: Data, accessToken: String) async throws -> BridgePilotReply {
         let url = baseURL.appendingPathComponent("api").appendingPathComponent("bridge").appendingPathComponent("asistente")
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 60
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(PilotQuestionBody(
-            empresa_id: companyID.uuidString.lowercased(), ot_id: orderID.uuidString.lowercased(),
-            caso_id: caseID.uuidString.lowercased(), intencion: intent))
+        request.httpBody = body
         let data = try await perform(request, token: accessToken)
         guard let reply = try? JSONDecoder().decode(BridgePilotReply.self, from: data),
               reply.iaInvocada, !reply.respuesta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -219,4 +246,12 @@ private struct PilotQuestionBody: Encodable {
     let ot_id: String
     let caso_id: String
     let intencion: BridgePilotIntent
+}
+
+private struct PilotOpenQuestionBody: Encodable {
+    let empresa_id: String
+    let ot_id: String
+    let caso_id: String
+    let pregunta: String
+    let consulta_ficticia: Bool
 }

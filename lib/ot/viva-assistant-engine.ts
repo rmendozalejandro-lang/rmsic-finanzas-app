@@ -21,14 +21,14 @@ function extraerTextoRespuesta(data: any) {
     .trim()
 }
 
-export async function generateVivaAssistantReply({ot, pregunta, caso, eventos, decisiones, relaciones, openAiKey, openAiModel}: {
+export async function generateVivaAssistantReply({ot, pregunta, caso, eventos, decisiones, relaciones, openAiKey, openAiModel, syntheticPilot = false}: {
   ot: { id: string; empresa_id: string; folio: string | number | null; titulo: string | null; descripcion_solicitud: string | null };
   pregunta: string;
   caso: NonNullable<CaseData[0]['data']>;
   eventos: NonNullable<CaseData[2]['data']>;
   decisiones: NonNullable<CaseData[3]['data']>;
   relaciones: NonNullable<CaseData[4]['data']>;
-  openAiKey: string; openAiModel: string;
+  openAiKey: string; openAiModel: string; syntheticPilot?: boolean;
 }): Promise<string> {
     const decisionesVigentesPorEvento = new Map<
       string,
@@ -55,7 +55,8 @@ export async function generateVivaAssistantReply({ot, pregunta, caso, eventos, d
       /\b(ot|orden de trabajo|intervencion|registrad[oa]s?|independientes)\b/.test(preguntaNormalizada)
 
     let eventosParaConsulta = eventos
-    if (eventos.length > 1 && !consultaGlobal) {
+    // The isolated synthetic case has only two verified fixture events. No extra selection call is needed.
+    if (!syntheticPilot && eventos.length > 1 && !consultaGlobal) {
       const seleccionResp = await fetch('https://api.openai.com/v1/responses', {
         method: 'POST',
         headers: {
@@ -223,6 +224,7 @@ Reglas obligatorias:
 - En modo operacional entrega como máximo 3 a 5 verificaciones prioritarias y evita explicaciones largas.
 - Si el técnico pide "más detalle", "explícamelo técnicamente", "explícalo para el cliente" o una variante equivalente, adapta la profundidad de la respuesta.
 - No uses Markdown con encabezados, negritas ni separadores; devuelve texto plano limpio y fácil de leer en celular.
+${syntheticPilot ? '- Esta es una consulta abierta de un ejercicio ficticio. Interpreta el vocabulario cotidiano del técnico. Responde únicamente sobre estos antecedentes sintéticos; no conviertas premisas de la pregunta en hechos. No ejecutes acciones ni afirmes que registraste o modificaste una OT. Si es ajena al ejercicio, indica brevemente que no puedes ayudar con esa información. Si una pregunta es ambigua, pide precisión sin inventar una causa.' : ''}
 `.trim()
 
     const userInput = `
