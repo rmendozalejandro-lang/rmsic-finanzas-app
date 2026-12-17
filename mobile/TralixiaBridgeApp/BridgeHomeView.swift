@@ -2018,7 +2018,7 @@ private enum PilotPendingStore {
 }
 
 
-private private enum PilotInterruptedStore {
+private enum PilotInterruptedStore {
     private static func location() throws -> URL {
         let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         var directory = root.appendingPathComponent("PilotDraft", isDirectory: true)
