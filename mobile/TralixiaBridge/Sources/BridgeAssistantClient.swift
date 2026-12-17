@@ -26,6 +26,19 @@ public struct BridgeAssistantValidation: Decodable, Sendable {
     public let limite_eventos: Int
 }
 
+public enum BridgePilotIntent: String, Encodable, Sendable {
+    case summary, facts, measurements, hypotheses, decisions, pending
+}
+
+public struct BridgePilotReply: Decodable, Sendable {
+    public let usuario: UUID
+    public let empresaId: UUID
+    public let otId: UUID
+    public let casoId: UUID
+    public let respuesta: String
+    public let iaInvocada: Bool
+}
+
 public enum BridgeClientError: Error, LocalizedError, Equatable {
     case invalidConfiguration
     case emptyToken
@@ -125,6 +138,29 @@ public struct BridgeAssistantClient {
         return result
     }
 
+    /// Only a fixed intent is sent, never a raw speech transcript.
+    public func askPilot(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,
+                         intent: BridgePilotIntent, accessToken: String) async throws -> BridgePilotReply {
+        let url = baseURL.appendingPathComponent("api").appendingPathComponent("bridge").appendingPathComponent("asistente")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(PilotQuestionBody(
+            empresa_id: companyID.uuidString.lowercased(), ot_id: orderID.uuidString.lowercased(),
+            caso_id: caseID.uuidString.lowercased(), intencion: intent))
+        let data = try await perform(request, token: accessToken)
+        guard let reply = try? JSONDecoder().decode(BridgePilotReply.self, from: data),
+              reply.iaInvocada, !reply.respuesta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BridgeClientError.invalidResponse
+        }
+        guard reply.usuario == userID, reply.empresaId == companyID,
+              reply.otId == orderID, reply.casoId == caseID else {
+            throw BridgeClientError.contextMismatch
+        }
+        return reply
+    }
+
     /// Devuelve los bytes MP3; la aplicación iOS gestionará AVAudioSession,
     /// interrupciones de llamadas y la salida Bluetooth de los lentes.
     public func speech(orderID: UUID, text: String, accessToken: String) async throws -> Data {
@@ -177,3 +213,10 @@ public struct BridgeAssistantClient {
 private struct QuestionBody: Encodable { let pregunta: String }
 private struct SpeechBody: Encodable { let texto: String }
 private struct ErrorBody: Decodable { let error: String }
+
+private struct PilotQuestionBody: Encodable {
+    let empresa_id: String
+    let ot_id: String
+    let caso_id: String
+    let intencion: BridgePilotIntent
+}

@@ -198,3 +198,64 @@ extension BridgeAssistantClientTests {
         }
     }
 }
+
+private final class PilotReplyMock: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, url.host == "mock.invalid", url.path == "/api/bridge/asistente",
+              request.httpMethod == "POST", request.value(forHTTPHeaderField: "Content-Type") == "application/json" else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
+        }
+        var values: [String: Any] = [
+            "usuario": AssistantValidationMock.user.uuidString,
+            "empresaId": AssistantContractMock.company.uuidString,
+            "otId": AssistantContractMock.order.uuidString,
+            "casoId": AssistantContractMock.vivaCase.uuidString,
+            "respuesta": "Respuesta de prueba", "iaInvocada": true
+        ]
+        var status = 200
+        switch request.value(forHTTPHeaderField: "Authorization") {
+        case "Bearer valid": break
+        case "Bearer wrong-user": values["usuario"] = AssistantContractMock.order.uuidString
+        case "Bearer wrong-company": values["empresaId"] = AssistantContractMock.order.uuidString
+        case "Bearer wrong-case": values["casoId"] = AssistantContractMock.order.uuidString
+        case "Bearer wrong-order": values["otId"] = AssistantContractMock.company.uuidString
+        case "Bearer dry-run": values["iaInvocada"] = false
+        case "Bearer quota": status = 429; values = ["error": "Límite"]
+        case "Bearer forbidden": status = 403; values = ["error": "No autorizado"]
+        case "Bearer unavailable": status = 503; values = ["error": "No disponible"]
+        default: status = 401; values = ["error": "Sesión vencida"]
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: try! JSONSerialization.data(withJSONObject: values))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+extension BridgeAssistantClientTests {
+    func testPilotAIReplyChecksAllScopeAndFailures() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PilotReplyMock.self]
+        let client = try BridgeAssistantClient(baseURL: URL(string: "https://mock.invalid")!, session: URLSession(configuration: configuration))
+        func ask(_ token: String) async throws -> BridgePilotReply {
+            try await client.askPilot(orderID: AssistantContractMock.order, companyID: AssistantContractMock.company,
+                caseID: AssistantContractMock.vivaCase, userID: AssistantValidationMock.user, intent: .measurements,
+                accessToken: token)
+        }
+        let result = try await ask("valid")
+        XCTAssertEqual(result.respuesta, "Respuesta de prueba")
+        for (token, expected) in [
+            ("wrong-user", BridgeClientError.contextMismatch), ("wrong-company", .contextMismatch),
+            ("wrong-case", .contextMismatch), ("wrong-order", .contextMismatch),
+            ("dry-run", .invalidResponse), ("quota", .server(status: 429, message: "Límite")),
+            ("forbidden", .forbidden), ("unavailable", .server(status: 503, message: "No disponible")),
+            ("expired", .unauthorized)
+        ] {
+            do { _ = try await ask(token); XCTFail("Debe rechazar la respuesta") }
+            catch let error as BridgeClientError { XCTAssertEqual(error, expected) }
+        }
+    }
+}

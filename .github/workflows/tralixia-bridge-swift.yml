@@ -3,6 +3,8 @@ name: Tralixia Bridge Swift validation
 on:
   pull_request:
     paths:
+      - 'lib/ot/bridge-pilot-assistant*'
+      - 'app/api/bridge/asistente/**'
       - 'mobile/TralixiaBridge/**'
       - 'mobile/TralixiaBridgeApp/**'
       - '.github/workflows/tralixia-bridge-swift.yml'
@@ -12,6 +14,17 @@ permissions:
   contents: read
 
 jobs:
+  pilot-assistant-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test central context and synthetic assistant without external requests
+        run: node --experimental-transform-types --test lib/ot/viva-assistant-context.test.mjs lib/ot/bridge-pilot-assistant.test.mjs
+
   swift-package-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 15

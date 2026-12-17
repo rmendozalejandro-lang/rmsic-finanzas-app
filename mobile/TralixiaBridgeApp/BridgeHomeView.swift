@@ -705,7 +705,7 @@ struct BridgeHomeView: View {
         do {
             let client = try BridgeCompanyClient(baseURL: url, session: session)
             let selectedCompany = pilotCompanyID
-            if vivaQuery, technicalQuery != nil {
+            if vivaQuery, let technical = technicalQuery {
                 observationReader = nil
                 guard let companyID = selectedCompany, let orderID = pilotOrderID,
                       let user = pilotUserID else { return "Selecciona una OT autorizada primero." }
@@ -715,14 +715,47 @@ struct BridgeHomeView: View {
                 guard validSend(generation: generation, token: token),
                       scenePhase != .background || mayContinueInBackground,
                       pilotCompanyID == companyID, pilotOrderID == orderID, pilotUserID == user else {
-                    return "No se pudo verificar el contexto técnico autorizado."
+                    return nil
                 }
                 lastActivity = Date()
-                return "Contexto del asistente central verificado. " +
-                    String(result.eventos) + " eventos recientes, " +
-                    String(result.decisiones) + " decisiones y " +
-                    String(result.relaciones) + " relaciones visibles. " +
-                    "La inteligencia artificial externa sigue desactivada. No generé un diagnóstico."
+                if ["verificar asistente", "comprobar asistente", "verificar asistente por favor", "comprobar asistente por favor"].contains(exact) {
+                    return "Contexto del asistente central verificado. " +
+                        String(result.eventos) + " eventos recientes, " +
+                        String(result.decisiones) + " decisiones y " +
+                        String(result.relaciones) + " relaciones visibles. Esta comprobación no invocó inteligencia artificial."
+                }
+                guard companyID.uuidString.lowercased() == "10000000-0000-4000-8000-000000000001",
+                      orderID.uuidString.lowercased() == "71000000-0000-4000-8000-000000000001",
+                      result.casoId.uuidString.lowercased() == "71000000-0000-4000-8000-000000000002" else {
+                    return "La inteligencia artificial del piloto solo está habilitada en RMSIC, OT 71 ficticia. No envié información."
+                }
+                let intent: BridgePilotIntent
+                switch technical {
+                case .summary: intent = .summary
+                case .facts: intent = .facts
+                case .measurements: intent = .measurements
+                case .hypotheses: intent = .hypotheses
+                case .decisions: intent = .decisions
+                case .pending: intent = .pending
+                }
+                do {
+                    let answer = try await assistant.askPilot(orderID: orderID, companyID: companyID,
+                        caseID: result.casoId, userID: user, intent: intent, accessToken: token)
+                    guard validSend(generation: generation, token: token),
+                          scenePhase != .background || mayContinueInBackground,
+                          pilotCompanyID == companyID, pilotOrderID == orderID, pilotUserID == user else { return nil }
+                    lastActivity = Date()
+                    return "Asistente de prueba, caso ficticio. " + answer.respuesta
+                } catch {
+                    guard validSend(generation: generation, token: token),
+                          scenePhase != .background || mayContinueInBackground,
+                          pilotCompanyID == companyID, pilotOrderID == orderID, pilotUserID == user else { return nil }
+                    if let failure = error as? BridgeClientError {
+                        if failure == .unauthorized || failure == .contextMismatch { throw failure }
+                        return failure.localizedDescription
+                    }
+                    return "No se pudo consultar la inteligencia artificial. Tus observaciones se conservan."
+                }
             }
             // The detailed endpoint checks membership, OT, case and authenticated user itself.
             // Reading does not need a redundant company-list request before that check.
