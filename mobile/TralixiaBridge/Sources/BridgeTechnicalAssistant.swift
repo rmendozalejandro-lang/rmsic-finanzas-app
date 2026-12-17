@@ -19,11 +19,30 @@ public struct BridgeTechnicalEvidence: Decodable, Sendable {
 enum BridgeTechnicalIntent: Equatable {
     case summary, facts, measurements, hypotheses, decisions, pending
 
-    static func parse(_ raw: String) -> Self? {
-        var words = BridgeObservationText.words(raw)
-        if words.first == "tralixia" { words.removeFirst() }
-        if words.suffix(2).elementsEqual(["por", "favor"]) { words.removeLast(2) }
-        let command = words.joined(separator: " ")
+    private static func words(_ raw: String) -> [String] {
+        var tokens = BridgeObservationText.words(raw)
+        if tokens.starts(with: ["hey", "tralixia"]) || tokens.starts(with: ["oye", "tralixia"]) {
+            tokens.removeFirst(2)
+        } else if tokens.first == "tralixia" {
+            tokens.removeFirst()
+        }
+        if tokens.starts(with: ["por", "favor"]) { tokens.removeFirst(2) }
+        if tokens.suffix(2).elementsEqual(["por", "favor"]) { tokens.removeLast(2) }
+        return tokens
+    }
+
+    static func isVerification(_ raw: String) -> Bool {
+        let command = words(raw).joined(separator: " ")
+        return ["verificar asistente", "comprobar asistente", "verifica el asistente", "comprueba el asistente",
+                "verifica asistente", "comprueba asistente", "verificar el asistente", "comprobar el asistente",
+                "puedes verificar el asistente", "puedes comprobar el asistente",
+                "verifica si funciona el asistente", "comprueba si funciona el asistente"].contains(command)
+    }
+
+    // Exact commands retain their previously validated adaptive pacing.
+    static func parseExact(_ raw: String) -> Self? {
+        if isVerification(raw) { return .summary }
+        let command = words(raw).joined(separator: " ")
         switch command {
         case "verificar asistente", "comprobar asistente", "asistencia tecnica", "asistente tecnico", "resumen tecnico", "dame un resumen tecnico", "resumen tecnico de la ot",
              "que sabemos", "que sabemos hasta ahora", "que sabemos de la falla", "que sabemos hasta ahora de esta falla",
@@ -46,6 +65,97 @@ enum BridgeTechnicalIntent: Equatable {
         default: return nil
         }
     }
+    // Recognize requests by question structure and technical vocabulary, not by
+    // a single memorized sentence. No raw transcript is forwarded to the provider.
+    static func parse(_ raw: String) -> Self? {
+        if let exact = parseExact(raw) { return exact }
+        let tokens = words(raw)
+        guard isQuestion(tokens), tokens.count <= 32, !hasControl(tokens) else { return nil }
+        let set = Set(tokens)
+        let phrase = tokens.joined(separator: " ")
+        func any(_ values: [String]) -> Bool { !set.isDisjoint(with: values) }
+        // Reject observation/navigation language even when phrased as a question.
+        if any(["observacion", "observaciones", "dictado", "dictar", "fotografia", "foto", "empresas", "ordenes", "sesion"]) { return nil }
+
+        let pending = any(["pendiente", "pendientes", "faltan", "falta", "faltaria", "faltarian",
+                           "recomiendas", "recomendarias", "sugieres", "sugerencias", "deberiamos", "deberia", "queda", "quedan", "toca"])
+        let checks = any(["revisar", "revisemos", "verificar", "verifiquemos", "comprobar", "comprobaciones",
+                          "prueba", "pruebas", "verificacion", "verificaciones", "medir", "inspeccionar", "hacer", "pasos", "chequear", "chequeo", "chequeamos", "revisamos", "probamos", "vemos"])
+        let measurement = any(["medicion", "mediciones", "medida", "medidas", "medimos", "midieron", "midio", "medido",
+                               "valor", "valores", "voltaje", "voltage", "voltios", "tension", "corriente", "amperaje", "amperios",
+                               "presion", "temperatura", "resistencia", "lectura", "lecturas", "magnitud", "magnitudes", "volt", "volts", "amperes", "bar", "vdc"])
+        let hypothesis = any(["causa", "causas", "hipotesis", "origen", "diagnostico", "motivo", "motivos", "provoca", "provoco", "causando", "provocando", "generando"])
+        let decision = any(["decision", "decisiones", "acuerdo", "acuerdos"])
+        let fact = any(["hecho", "hechos", "hallazgo", "hallazgos"])
+        let summary = any(["resumen", "analisis", "situacion", "estado", "panorama", "antecedentes", "avance", "sabemos"])
+        let directed = isDirected(raw)
+        let domain = any(["falla", "fallas", "equipo", "motor", "maquina", "intervencion", "ot", "tecnico", "tecnica",
+                          "medicion", "mediciones", "medimos", "midio", "voltaje", "voltios", "tension", "corriente", "amperaje",
+                          "presion", "temperatura", "resistencia", "magnitud", "causa", "causas", "hipotesis", "diagnostico",
+                          "hallazgo", "hallazgos", "hechos", "decision", "decisiones", "verificacion", "verificaciones", "prueba", "pruebas"])
+        guard directed || domain else { return nil }
+
+        if (pending && checks) || (pending && any(["pendiente", "pendientes"])) ||
+            phrase.contains("que sigue") || phrase.contains("que hago ahora") ||
+            phrase.contains("que puedo revisar") || phrase.contains("que puedo verificar") ||
+            phrase.contains("que podemos revisar") || phrase.contains("que se debe revisar") ||
+            phrase.contains("por donde empezamos") || phrase.contains("por donde seguimos") ||
+            phrase.contains("que revisamos primero") || phrase.contains("que prueba hacemos") || phrase.contains("que pruebas puedo hacer") ||
+            phrase.contains("que podemos probar") || phrase.contains("que prueba podemos hacer") ||
+            phrase.contains("que nos queda") { return .pending }
+
+        // If two distinct topics occur in one request, do not choose arbitrarily.
+        let candidates: [Self?] = [measurement ? .measurements : nil, hypothesis ? .hypotheses : nil,
+                                   decision ? .decisions : nil, fact ? .facts : nil]
+        let topics = candidates.compactMap { $0 }
+        if topics.count == 1 { return topics.first }
+        if topics.count > 1 { return nil }
+        if any(["decidimos", "decidio", "descartamos", "confirmamos", "aprobamos"]) { return .decisions }
+        if any(["encontramos", "encontraron", "detectamos", "detectaron", "comprobamos", "comprobaron", "verificamos", "verificaron", "pillamos", "pillo", "vimos", "observamos"]) { return .facts }
+        if summary || phrase.contains("que ha pasado") || phrase.contains("que esta pasando") ||
+            phrase.contains("que hemos hecho") || phrase.contains("como va la intervencion") { return .summary }
+        if phrase.contains("por que falla") || phrase.contains("por que se detiene") ||
+            phrase.contains("a que se debe la falla") || phrase.contains("que puede estar causando") ||
+            phrase.contains("que le pasa al") || phrase.contains("que esta malo") ||
+            phrase.contains("que falla tiene") || phrase.contains("que problema tiene") ||
+            phrase.contains("por que se para") || phrase.contains("por que se apaga") { return .hypotheses }
+        return nil
+    }
+
+    // Only directed technical questions get clarification; ordinary ambient speech
+    // remains silent and cannot consume a provider call.
+    static func needsClarification(_ raw: String) -> Bool {
+        let tokens = words(raw)
+        guard isQuestion(tokens), !hasControl(tokens), parse(raw) == nil else { return false }
+        let hints: Set<String> = ["medicion", "mediciones", "voltaje", "tension", "corriente", "presion", "temperatura",
+            "causa", "causas", "hipotesis", "diagnostico", "falla", "fallas", "hallazgos", "hechos",
+            "decision", "decisiones", "verificaciones", "pendientes", "asistente", "tecnico", "tecnica"]
+        return !Set(tokens).isDisjoint(with: hints)
+    }
+
+    private static func isDirected(_ raw: String) -> Bool {
+        let tokens = BridgeObservationText.words(raw)
+        return tokens.first == "tralixia" || tokens.starts(with: ["hey", "tralixia"]) || tokens.starts(with: ["oye", "tralixia"])
+    }
+
+    private static func isQuestion(_ tokens: [String]) -> Bool {
+        guard let first = tokens.first else { return false }
+        if ["que", "cual", "cuales", "cuanto", "cuanta", "cuantos", "cuantas", "como", "dime", "indicame",
+            "informame", "cuentame", "explicame", "muestrame", "resumeme", "consulta", "consultar", "pregunta"].contains(first) { return true }
+        return [["me", "puedes"], ["me", "podrias"], ["puedes", "decirme"], ["puedes", "indicarme"],
+                ["podrias", "decirme"], ["podrias", "indicarme"], ["quiero", "saber"], ["quisiera", "saber"],
+                ["necesito", "saber"], ["hay", "alguna"], ["hay", "algun"], ["tenemos", "alguna"], ["tenemos", "algun"], ["existe", "alguna"], ["se", "ha", "confirmado"], ["esta", "confirmada"], ["se", "sabe"], ["por", "que"], ["por", "donde"], ["a", "que"]].contains { tokens.starts(with: $0) }
+    }
+
+    private static func hasControl(_ tokens: [String]) -> Bool {
+        let controls: Set<String> = ["iniciar", "inicia", "comenzar", "comienza", "guardar", "guarda", "anotar", "anota",
+            "registrar", "registra", "descartar", "descarta", "borrar", "borra", "eliminar", "elimina", "modificar", "modifica",
+            "actualizar", "actualiza", "cerrar", "cierra", "finalizar", "finaliza", "seleccionar", "selecciona", "elige",
+            "abrir", "abre", "cambiar", "cambia", "confirma", "confirmar", "detener", "detente", "siguiente", "anterior",
+            "repetir", "activar", "activa", "desactivar", "desactiva"]
+        return !Set(tokens).isDisjoint(with: controls)
+    }
+
 }
 
 // Deterministic evidence presentation; no model calls, inference of causality,

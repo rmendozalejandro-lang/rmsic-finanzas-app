@@ -30,6 +30,39 @@ final class BridgeTechnicalAssistantTests: XCTestCase {
         }
     }
 
+    func testNaturalWorksiteVocabularyWithoutMemorizedCommands() {
+        let groups: [(BridgeTechnicalIntent, [String])] = [
+            (.measurements, ["Tralixia, ¿cuánto voltaje medimos?", "¿Qué tensión nos dio?", "Dime cuánto dio la corriente",
+                             "¿Qué se midió en el motor?", "Oye Tralixia, dime los valores", "¿Qué mediciones verificamos?", "¿Qué mediciones tengo en esta OT?"]),
+            (.hypotheses, ["¿Cuál podría ser el origen de la falla?", "¿Se ha confirmado alguna causa?",
+                           "Tralixia, ¿qué le pasa al motor?", "¿Por qué se para el equipo?", "¿Qué causa confirmamos?"]),
+            (.facts, ["¿Qué hallazgos encontramos hoy?", "Tralixia, cuéntame qué pillamos", "¿Qué encontramos en el equipo?"]),
+            (.decisions, ["¿Qué decisiones se han registrado?", "Tralixia, ¿qué descartamos?", "¿Qué acuerdos tomó el técnico?"]),
+            (.pending, ["¿Qué nos queda por chequear en el equipo?", "¿Qué pruebas faltan?", "Tralixia, ¿por dónde seguimos?",
+                        "¿Qué prueba hacemos ahora?", "Tralixia, ¿qué revisamos primero?"]),
+            (.summary, ["¿Cómo va la intervención?", "Tralixia, ¿qué está pasando?", "Cuéntame el estado de la falla"])
+        ]
+        for (intent, examples) in groups {
+            for phrase in examples {
+                XCTAssertEqual(BridgeTechnicalIntent.parse(phrase), intent, phrase)
+            }
+        }
+    }
+
+    func testAmbiguityAndIncidentalSpeechDoNotTriggerAI() {
+        for phrase in ["El técnico midió 24 voltios", "Por el voltaje se detuvo", "Qué hago ahora",
+                       "No me digas el voltaje", "Mañana revisamos la falla", "Qué mediciones y causas tenemos",
+                       "Tralixia, registra el voltaje", "Tralixia, confirma la causa", "¿Qué observaciones tenemos?",
+                       "¿Qué mediciones tengo que guardar?", "¿Cómo modificar la decisión?", "¿Qué empresas tengo?"] {
+            XCTAssertNil(BridgeTechnicalIntent.parse(phrase), phrase)
+        }
+        XCTAssertTrue(BridgeTechnicalIntent.needsClarification("Qué mediciones y causas tenemos"))
+        XCTAssertFalse(BridgeTechnicalIntent.needsClarification("El técnico midió 24 voltios"))
+        XCTAssertFalse(BridgeTechnicalIntent.needsClarification("Guardar mediciones"))
+        XCTAssertTrue(BridgeTechnicalIntent.isVerification("Oye Tralixia, comprueba el asistente por favor"))
+        XCTAssertFalse(BridgeTechnicalIntent.isVerification("¿Qué mediciones tenemos?"))
+    }
+
     func testFactsAreTypedHumanRecordsNotFreeTextOrAI() throws {
         let rows = [event("hallazgo", "Hallazgo A"), event("resultado", "Resultado B", certainty: "confirmado"),
                     event("observacion", "Se confirma falla C"), event("hallazgo", "Inventado IA", author: "asistente"),

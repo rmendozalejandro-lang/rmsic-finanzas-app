@@ -15,6 +15,13 @@ final class BridgeVoicePacingTests: XCTestCase {
         XCTAssertEqual(delay("cuáles son las últimas observaciones de la OT"), 1800)
     }
 
+    func testFlexibleQuestionsKeepPatientPause() {
+        XCTAssertEqual(delay("Tralixia, qué mediciones tenemos"), 1800)
+        XCTAssertEqual(delay("Tralixia, qué voltaje medimos"), 3500)
+        XCTAssertEqual(delay("Tralixia, qué voltaje medimos", manual: 6000), 6000)
+        XCTAssertEqual(delay("Tralixia, qué voltaje medimos", dictating: true, manual: 1800), 3500)
+    }
+
     func testMutationsAndIncompletePhrasesRetainBasePause() {
         for phrase in ["confirmar observación", "guardar observación", "descartar observación", "seleccionar OT 2", "Tralixia toma una foto", "iniciar observación", "siguiente observación que se debe registrar"] {
             XCTAssertEqual(delay(phrase), 3500, phrase)

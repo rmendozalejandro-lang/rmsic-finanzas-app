@@ -654,12 +654,20 @@ struct BridgeHomeView: View {
         let companySelect = selection && companyMention && !orderMention
         let current = command.contains("en que ot") || command.contains("en que orden") || command.contains("ot activa") || command.contains("orden activa") || command.contains("ot estoy")
         let companyList = words.contains("empresas") && !selection
-        let orderList = orderMention && !selection && !current && (words.contains("disponibles") || words.contains("tengo") || words.contains("listar") || words.contains("lista") || words.contains("ordenes"))
+        let orderList = orderMention && !selection && !current && BridgeTechnicalIntent.parse(command) == nil && (words.contains("disponibles") || words.contains("tengo") || words.contains("listar") || words.contains("lista") || words.contains("ordenes"))
         let dictation = BridgeObservationIntent.startsDictation(command)
         let vivaTime = command.contains("cuanto tiempo") || command.contains("cuanto llevamos") || command.contains("tiempo transcurrido") || command.contains("horas llevamos")
         let vivaSession = command.contains("sesion tecnica") || command.contains("sesion activa") || command.contains("sesion abierta")
-        let technicalQuery = !dictation && !selection && navigation == nil ? BridgeTechnicalIntent.parse(exact) : nil
+        let technicalQuery = !dictation && !voice.dictating && !selection && !companyList && !orderList && !current &&
+            !vivaTime && !vivaSession && navigation == nil ? BridgeTechnicalIntent.parse(command) : nil
         let readingQuery = !dictation && !selection && technicalQuery == nil ? (navigation ?? BridgeReadingAction.query(exact)) : nil
+        // A recognized but ambiguous technical question needs verbal clarification,
+        // not a fallback query or an accidental charge. Existing reading/navigation wins.
+        if technicalQuery == nil, readingQuery == nil, !dictation, !voice.dictating, !selection,
+           !companyList, !orderList, !current, !vivaTime, !vivaSession,
+           BridgeTechnicalIntent.needsClarification(command) {
+            return "Necesito que me indiques un tema a la vez: mediciones, hallazgos, causas, decisiones o verificaciones pendientes."
+        }
         if dictation || selection { observationReader = nil }
         let vivaEvents = !dictation && (readingQuery != nil || command.contains("antecedentes") || command.contains("actividades hemos") || command.contains("hallazgos") || command.contains("que hemos hecho"))
         let vivaSummary = command.contains("contexto") || command.contains("resumen") || command.contains("ot viva") || command.contains("como va la intervencion")
@@ -718,7 +726,7 @@ struct BridgeHomeView: View {
                     return nil
                 }
                 lastActivity = Date()
-                if ["verificar asistente", "comprobar asistente", "verificar asistente por favor", "comprobar asistente por favor"].contains(exact) {
+                if BridgeTechnicalIntent.isVerification(command) {
                     return "Contexto del asistente central verificado. " +
                         String(result.eventos) + " eventos recientes, " +
                         String(result.decisiones) + " decisiones y " +
