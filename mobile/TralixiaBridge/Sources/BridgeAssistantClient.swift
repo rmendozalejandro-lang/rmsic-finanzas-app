@@ -39,6 +39,16 @@ public struct BridgePilotReply: Decodable, Sendable {
     public let iaInvocada: Bool
 }
 
+public struct BridgePilotAudioReply: Decodable, Sendable {
+    public let usuario: UUID
+    public let empresaId: UUID
+    public let otId: UUID
+    public let casoId: UUID
+    public let transcripcion: String
+    public let respuesta: String
+    public let iaInvocada: Bool
+}
+
 public enum BridgeClientError: Error, LocalizedError, Equatable {
     case invalidConfiguration
     case emptyToken
@@ -166,6 +176,43 @@ public struct BridgeAssistantClient {
             caso_id: caseID.uuidString.lowercased(), pregunta: text, consulta_ficticia: true))
         return try await pilotReply(orderID: orderID, companyID: companyID, caseID: caseID, userID: userID,
                                     body: body, accessToken: accessToken)
+    }
+
+    /// V74: a single explicitly confirmed in-memory WAV. No continuous or offline upload.
+    public func askPilotAudio(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,
+                              wav: Data, consent: Bool, accessToken: String) async throws -> BridgePilotAudioReply {
+        guard consent, BridgeOpenPilotQuestion.matchesScope(companyID: companyID, orderID: orderID),
+              caseID == BridgeOpenPilotQuestion.vivaCase else { throw BridgeClientError.forbidden }
+        guard (45...1_920_044).contains(wav.count), wav.prefix(4) == Data("RIFF".utf8) else {
+            throw BridgeClientError.invalidResponse
+        }
+        let boundary = "Bridge-" + UUID().uuidString
+        var body = Data()
+        let fields = [
+            ("empresa_id", companyID.uuidString.lowercased()), ("ot_id", orderID.uuidString.lowercased()),
+            ("caso_id", caseID.uuidString.lowercased()), ("consulta_ficticia", "true"), ("audio_consentido", "true")
+        ]
+        for (name, value) in fields {
+            body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"pregunta.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
+        body.append(wav)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        let url = baseURL.appendingPathComponent("api").appendingPathComponent("bridge").appendingPathComponent("asistente")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 60
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+        let data = try await perform(request, token: accessToken)
+        guard let reply = try? JSONDecoder().decode(BridgePilotAudioReply.self, from: data),
+              reply.iaInvocada, !reply.transcripcion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !reply.respuesta.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw BridgeClientError.invalidResponse
+        }
+        guard reply.usuario == userID, reply.empresaId == companyID,
+              reply.otId == orderID, reply.casoId == caseID else { throw BridgeClientError.contextMismatch }
+        return reply
     }
 
     private func pilotReply(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,

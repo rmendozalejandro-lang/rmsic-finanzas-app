@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'lib/ot/bridge-pilot-assistant*'
+      - 'lib/ot/viva-assistant-engine.ts'
       - 'app/api/bridge/asistente/**'
       - 'mobile/TralixiaBridge/**'
       - 'mobile/TralixiaBridgeApp/**'

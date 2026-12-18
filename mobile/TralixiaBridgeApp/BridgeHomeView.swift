@@ -60,6 +60,8 @@ struct BridgeHomeView: View {
     @State private var continuous = true
     @State private var handsFree = false
     @State private var openPilotQuestions = false
+    @State private var pilotCloudTranscript = ""
+    @State private var pilotAppleTranscript = ""
     @AppStorage("bridgePauseMs") private var pauseMs = 3500
     @AppStorage("bridgeAdaptivePacing") private var adaptivePacing = true
     @StateObject private var voice = BridgeVoiceLab()
@@ -215,6 +217,31 @@ struct BridgeHomeView: View {
                                 .disabled(voice.busy || offlineLocalMode)
                             Text("Al activar, autorizas enviar a OpenAI el texto completo de las preguntas dirigidas a Tralixia sobre la OT 71 ficticia. No dictes nombres, datos de clientes, credenciales ni información real. Comienza cada consulta con Tralixia. Las observaciones y comandos de control conservan su flujo local.")
                                 .font(.footnote).foregroundStyle(.secondary)
+                            if openPilotQuestions && !offlineLocalMode {
+                                Text("V74 · Comparación de transcripción. Graba una sola pregunta ficticia en privado. El audio queda en memoria hasta que confirmes expresamente su envío a OpenAI. No uses datos reales ni voces de terceros. Consume una consulta del límite diario. La escucha normal y el dictado siguen siendo locales.")
+                                    .font(.footnote)
+                                Button("Grabar pregunta ficticia · V74") {
+                                    speech.stopSpeaking(at: .immediate)
+                                    guard authorized, registered, bluetoothOutput, scenePhase == .active else { return }
+                                    lastActivity = Date()
+                                    pilotCloudTranscript = ""
+                                    pilotAppleTranscript = ""
+                                    voice.start(continuous: false, pauseMs: pauseMs, adaptive: false, openQuestions: true, pilotAudio: true)
+                                }.disabled(voice.busy || pilotRequest != nil || !authorized)
+                                if voice.hasPendingPilotAudio {
+                                    Text("Apple: " + (voice.lastCommand.isEmpty ? "Sin texto reconocido" : voice.lastCommand))
+                                        .font(.footnote).textSelection(.enabled)
+                                    Button("Enviar audio ficticio a OpenAI") {
+                                        pilotAppleTranscript = voice.lastCommand
+                                        voice.submitPilotAudio(handler: handlePilotAudio)
+                                    }.disabled(!authorized || !registered || !bluetoothOutput || scenePhase != .active)
+                                    Button("Descartar audio", role: .destructive) { voice.cancel() }
+                                }
+                                if !pilotCloudTranscript.isEmpty {
+                                    Text("Apple: " + (pilotAppleTranscript.isEmpty ? "Sin texto reconocido" : pilotAppleTranscript)).font(.footnote)
+                                    Text("OT Viva: " + pilotCloudTranscript).font(.footnote).textSelection(.enabled)
+                                }
+                            }
                         } else {
                             Text("Asistencia técnica de solo lectura. Las consultas abiertas de IA están limitadas a la OT 71 ficticia.")
                                 .font(.footnote).foregroundStyle(.secondary)
@@ -239,7 +266,7 @@ struct BridgeHomeView: View {
                         LabeledContent("Consulta / procesamiento", value: latencyLabel(timing.processingMs))
                         LabeledContent("Inicio de síntesis", value: latencyLabel(timing.synthesisMs))
                         LabeledContent("Último texto → inicio de voz", value: latencyLabel(timing.responseMs))
-                        Text("Medición local de la última respuesta; la primera incluye el tiempo antes de hablar y el inicio de voz no mide el retardo Bluetooth.").font(.footnote).foregroundStyle(.secondary)
+                        Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En V74, último texto → voz incluye la confirmación manual; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
                     }
                     if authorized && voice.dictating { Text("Dictado activo: espera a que termine el aviso hablado antes de comenzar.").font(.footnote) }
                     if authorized && !voice.lastObservation.isEmpty {
@@ -297,13 +324,14 @@ struct BridgeHomeView: View {
             }
             .navigationTitle("Tralixia Bridge")
             .onChange(of: scenePhase) { _, phase in
+                if phase != .active && voice.isPilotAudioTrial { voice.cancel(); pilotCloudTranscript = "" }
                 if phase == .background && !mayContinueInBackground { lockAccess() }
                 if phase == .active && authorizationUntil != nil && (!authorized || !registered || !bluetoothOutput) { lockAccess() }
             }
             .onDisappear { lockAccess() }
-            .onChange(of: pilotCompanyID) { _, _ in observationReader = nil; openPilotQuestions = false }
-            .onChange(of: pilotOrderID) { _, _ in observationReader = nil; openPilotQuestions = false }
-            .onChange(of: pilotToken) { _, _ in openPilotQuestions = false }
+            .onChange(of: pilotCompanyID) { _, _ in observationReader = nil; openPilotQuestions = false; pilotCloudTranscript = ""; pilotAppleTranscript = ""; if voice.isPilotAudioTrial { voice.cancel() } }
+            .onChange(of: pilotOrderID) { _, _ in observationReader = nil; openPilotQuestions = false; pilotCloudTranscript = ""; pilotAppleTranscript = ""; if voice.isPilotAudioTrial { voice.cancel() } }
+            .onChange(of: pilotToken) { _, _ in openPilotQuestions = false; pilotCloudTranscript = ""; pilotAppleTranscript = ""; if voice.isPilotAudioTrial { voice.cancel() } }
             .onChange(of: voice.busy) { _, busy in
                 if !busy && scenePhase == .background { lockAccess() }
             }
@@ -376,7 +404,7 @@ struct BridgeHomeView: View {
     }
 
     private var mayContinueInBackground: Bool {
-        handsFree && continuous && authorized && registered && bluetoothOutput && (!pilotToken.isEmpty || offlineLocalMode) && voice.busy
+        !voice.isPilotAudioTrial && handsFree && continuous && authorized && registered && bluetoothOutput && (!pilotToken.isEmpty || offlineLocalMode) && voice.busy
     }
 
     @MainActor
@@ -396,6 +424,8 @@ struct BridgeHomeView: View {
     @MainActor
     private func clearPilotContext() {
         openPilotQuestions = false
+        pilotCloudTranscript = ""
+        pilotAppleTranscript = ""
         photoPreview = nil
         handsFree = false
         pilotGeneration = UUID()
@@ -1107,6 +1137,40 @@ struct BridgeHomeView: View {
         return url
     }
 
+    private func handlePilotAudio(_ wav: Data) async -> String? {
+        guard openPilotQuestions, scenePhase == .active, !offlineLocalMode, pilotRequest == nil,
+              let company = pilotCompanyID, let order = pilotOrderID, let user = pilotUserID,
+              BridgeOpenPilotQuestion.matchesScope(companyID: company, orderID: order),
+              let url = URL(string: pilotServer), url.scheme == "https",
+              url.host == "rmsic-finanzas-app-git-f-b8ee4d-rmendozalejandro-3746s-projects.vercel.app",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.path.isEmpty || components.path == "/" else { return "Piloto de audio no autorizado." }
+        let generation = pilotGeneration
+        let token = pilotToken
+        guard validSend(generation: generation, token: token) else { return nil }
+        let session = URLSession(configuration: .ephemeral, delegate: PilotNoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let client = try BridgeAssistantClient(baseURL: url, session: session)
+            let context = try await client.validatePilotContext(orderID: order, companyID: company, userID: user, accessToken: token)
+            guard validSend(generation: generation, token: token), scenePhase == .active,
+                  openPilotQuestions, pilotCompanyID == company, pilotOrderID == order,
+                  pilotUserID == user, context.casoId == BridgeOpenPilotQuestion.vivaCase else { return nil }
+            let reply = try await client.askPilotAudio(orderID: order, companyID: company, caseID: context.casoId,
+                userID: user, wav: wav, consent: true, accessToken: token)
+            guard validSend(generation: generation, token: token), scenePhase == .active,
+                  openPilotQuestions, pilotCompanyID == company, pilotOrderID == order, pilotUserID == user else { return nil }
+            pilotCloudTranscript = reply.transcripcion
+            lastActivity = Date()
+            return reply.respuesta
+        } catch {
+            guard validSend(generation: generation, token: token), scenePhase == .active else { return nil }
+            if let failure = error as? BridgeClientError { return failure.localizedDescription }
+            return "Transcripción de OT Viva no disponible. No se reintentará el envío; puedes usar la escucha local."
+        }
+    }
+
+    @MainActor
     private func validSend(generation: UUID, token: String) -> Bool {
         !Task.isCancelled && authorized && registered && bluetoothOutput &&
         pilotGeneration == generation && !token.isEmpty && pilotToken == token && !offlineLocalMode
@@ -1378,6 +1442,9 @@ final class BridgeVoiceLab: ObservableObject {
     private var pauseMs = 3500
     private var adaptivePacing = true
     private var openQuestions = false
+    @Published private(set) var isPilotAudioTrial = false
+    @Published private(set) var hasPendingPilotAudio = false
+    private var pendingPilotAudio: Data?
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "es-CL"))
     private let speaker = AVSpeechSynthesizer()
@@ -1400,9 +1467,12 @@ final class BridgeVoiceLab: ObservableObject {
     private var restartTask: Task<Void, Never>?
     private var conversationLimit: TimeInterval { continuous ? 1800 : 120 }
 
-    func start(continuous: Bool = false, pauseMs: Int = 3500, adaptive: Bool = true, dictation: Bool = false, openQuestions: Bool = false, commandHandler: (@MainActor (String) async -> String?)? = nil) {
+    func start(continuous: Bool = false, pauseMs: Int = 3500, adaptive: Bool = true, dictation: Bool = false, openQuestions: Bool = false, pilotAudio: Bool = false, commandHandler: (@MainActor (String) async -> String?)? = nil) {
         guard !busy else { return }
-        self.continuous = continuous
+        self.continuous = pilotAudio ? false : continuous
+        isPilotAudioTrial = pilotAudio && !dictation
+        pendingPilotAudio = nil
+        hasPendingPilotAudio = false
         self.commandHandler = commandHandler
         self.pauseMs = min(6000, max(1800, pauseMs))
         self.adaptivePacing = adaptive
@@ -1483,7 +1553,7 @@ final class BridgeVoiceLab: ObservableObject {
             fail("Formato de entrada no disponible")
             return
         }
-        captureGate.set(req)
+        captureGate.set(req, pilotRate: isPilotAudioTrial ? Int(format.sampleRate) : nil)
         if !tapInstalled {
             let gate = captureGate
             node.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable buffer, _ in
@@ -1527,6 +1597,7 @@ final class BridgeVoiceLab: ObservableObject {
                 } else if final {
                     self.finish()
                 } else if failed {
+                    if self.isPilotAudioTrial { self.finish(); return }
                     if self.continuous && self.normalized(self.transcript).isEmpty {
                         self.resumeAfterSilence()
                     } else {
@@ -1537,7 +1608,7 @@ final class BridgeVoiceLab: ObservableObject {
         }
         timer = Task { [weak self] in
             guard let self else { return }
-            do { try await Task.sleep(for: .seconds(self.dictating ? 45 : 30)) } catch { return }
+            do { try await Task.sleep(for: .seconds(self.dictating ? 45 : (self.isPilotAudioTrial ? 18 : 30))) } catch { return }
             guard self.generation == token else { return }
             if self.dictating && Date() < self.conversationDeadline { self.rotateDictation() }
             else { self.finish() }
@@ -1647,6 +1718,7 @@ final class BridgeVoiceLab: ObservableObject {
 
     func finish() {
         guard listening else { return }
+        if isPilotAudioTrial { finishPilotRecording(); return }
         let text = normalized(transcript)
         if text.isEmpty && continuous && !dictating && Date() < conversationDeadline {
             resumeAfterSilence()
@@ -1690,6 +1762,43 @@ final class BridgeVoiceLab: ObservableObject {
             return
         }
         finishLocalCommand(text)
+    }
+
+    private func finishPilotRecording() {
+        let wav = captureGate.takePilotWav()
+        lastCommand = transcript
+        var trace = latencyTrace
+        trace?.endpointAt = .now
+        cleanup(keepAudio: true)
+        guard let wav else { fail("No se conservó audio válido. Intenta nuevamente."); return }
+        latencyTrace = trace
+        pendingPilotAudio = wav
+        hasPendingPilotAudio = true
+        status = "Pregunta capturada · revisa y confirma el envío"
+        let token = generation
+        timer = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            guard let self, self.generation == token, self.hasPendingPilotAudio else { return }
+            self.fail("Audio descartado por tiempo de espera")
+        }
+    }
+
+    func submitPilotAudio(handler: @escaping @MainActor (Data) async -> String?) {
+        guard isPilotAudioTrial, hasPendingPilotAudio, let wav = pendingPilotAudio else { return }
+        pendingPilotAudio = nil
+        hasPendingPilotAudio = false
+        timer?.cancel(); timer = nil
+        status = "Transcribiendo con OT Viva"
+        let token = generation
+        commandTask = Task { @MainActor [weak self] in
+            self?.latencyTrace?.processingAt = .now
+            let answer = await handler(wav)
+            guard let self, !Task.isCancelled, self.generation == token else { return }
+            self.latencyTrace?.processedAt = .now
+            self.commandTask = nil
+            guard let answer else { self.fail("Consulta cancelada o contexto no autorizado"); return }
+            self.speakReply(answer)
+        }
     }
 
     private func finishLocalCommand(_ text: String) {
@@ -1848,7 +1957,10 @@ final class BridgeVoiceLab: ObservableObject {
         routeMonitor?.cancel()
         routeMonitor = nil
         captureGate.set(nil)
+        pendingPilotAudio = nil
+        hasPendingPilotAudio = false
         if !keepAudio {
+            isPilotAudioTrial = false
             engine.stop()
             if tapInstalled {
                 engine.inputNode.removeTap(onBus: 0)
@@ -1888,17 +2000,47 @@ private final class BridgeSpeechTimingDelegate: NSObject, AVSpeechSynthesizerDel
 private final class BridgeCaptureGate: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var pilotRate: Int?
+    private var samples: [Int16] = []
+    private var invalid = false
 
-    func set(_ value: SFSpeechAudioBufferRecognitionRequest?) {
+    func set(_ value: SFSpeechAudioBufferRecognitionRequest?, pilotRate: Int? = nil) {
         lock.lock()
         defer { lock.unlock() }
         request = value
+        self.pilotRate = pilotRate
+        samples.removeAll(keepingCapacity: false)
+        invalid = false
+        if let pilotRate, (8000...48000).contains(pilotRate) {
+            samples.reserveCapacity(pilotRate * 20)
+        }
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
         defer { lock.unlock() }
         request?.append(buffer)
+        guard let rate = pilotRate, !invalid else { return }
+        let count = Int(buffer.frameLength)
+        guard (8000...48000).contains(rate), Int(buffer.format.sampleRate) == rate,
+              buffer.format.channelCount == 1, samples.count + count <= rate * 20 else { invalid = true; samples.removeAll(); return }
+        if let floats = buffer.floatChannelData {
+            for i in 0..<count {
+                let value = floats[0][i]
+                guard value.isFinite else { invalid = true; samples.removeAll(); return }
+                samples.append(Int16(max(-1, min(1, value)) * 32767))
+            }
+        } else if let integers = buffer.int16ChannelData {
+            samples.append(contentsOf: UnsafeBufferPointer(start: integers[0], count: count))
+        } else { invalid = true; samples.removeAll() }
+    }
+
+    func takePilotWav() -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        defer { samples.removeAll(keepingCapacity: false); pilotRate = nil }
+        guard !invalid, let rate = pilotRate else { return nil }
+        return BridgePilotWav.encode(samples: samples, sampleRate: rate)
     }
 }
 

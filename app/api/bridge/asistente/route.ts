@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { GET as verifyContext } from '../context/route'
 import { loadVivaAssistantCaseData, validateVivaAssistantCaseData } from '@/lib/ot/viva-assistant-context'
 import { generateVivaAssistantReply } from '@/lib/ot/viva-assistant-engine'
-import { pilotFixture, parsePilotQuery, matchesPilotFixture, isSyntheticEvidence } from '@/lib/ot/bridge-pilot-assistant'
+import { pilotFixture, parsePilotQuery, matchesPilotFixture, isSyntheticEvidence, parsePilotAudioForm, pilotAudioQuestion, transcribeSyntheticPilotAudio } from '@/lib/ot/bridge-pilot-assistant'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -24,15 +24,29 @@ export async function POST(request: NextRequest) {
   const token = request.headers.get('authorization')?.match(/^Bearer ([^\s]+)$/i)?.[1]
   if (!token) return reply({ error: 'Sesión requerida.' }, 401)
   try {
-    const raw = await request.text()
-    if (raw.length > 4096) return reply({ error: 'Consulta no permitida.' }, 400)
-    let body
-    try { body = JSON.parse(raw) } catch { return reply({ error: 'Consulta no válida.' }, 400) }
-    if (!matchesPilotFixture(body?.empresa_id, body?.ot_id, body?.caso_id))
-      return reply({ error: 'IA solo disponible en la OT 71 ficticia del piloto.' }, 403)
-    const query = parsePilotQuery(body)
-    if (!query) return reply({ error: 'Consulta de prueba no permitida. Usa solo datos ficticios, sin datos personales ni credenciales.' }, 400)
-    const { pregunta } = query
+    const multipart = request.headers.get('content-type')?.toLowerCase().startsWith('multipart/form-data;') === true
+    let body: { empresa_id: string; ot_id: string; caso_id: string }
+    let audio: File | null = null
+    let query: ReturnType<typeof parsePilotQuery> = null
+    if (multipart) {
+      const length = Number(request.headers.get('content-length') || 0)
+      if (length > 2_000_000) return reply({ error: 'Audio ficticio supera el límite.' }, 413)
+      const parsed = await parsePilotAudioForm(await request.formData())
+      if (!parsed) return reply({ error: 'Audio ficticio no autorizado o formato no válido.' }, 400)
+      const { audio: recording, ...scope } = parsed
+      audio = recording
+      body = scope
+    } else {
+      const raw = await request.text()
+      if (raw.length > 4096) return reply({ error: 'Consulta no permitida.' }, 400)
+      let candidate
+      try { candidate = JSON.parse(raw) } catch { return reply({ error: 'Consulta no válida.' }, 400) }
+      if (!matchesPilotFixture(candidate?.empresa_id, candidate?.ot_id, candidate?.caso_id))
+        return reply({ error: 'IA solo disponible en la OT 71 ficticia del piloto.' }, 403)
+      query = parsePilotQuery(candidate)
+      if (!query) return reply({ error: 'Consulta de prueba no permitida. Usa solo datos ficticios, sin datos personales ni credenciales.' }, 400)
+      body = {empresa_id:candidate.empresa_id, ot_id:candidate.ot_id, caso_id:candidate.caso_id}
+    }
     const { empresa_id: empresaId, ot_id: otId, caso_id: casoId } = body
     // Reuse the established authorization and RLS-scoped dry run.
     const checkURL = new URL('/api/bridge/context', request.url)
@@ -69,14 +83,26 @@ export async function POST(request: NextRequest) {
       if (claim.error.code !== '23505') return reply({ error: 'No se pudo verificar el límite del piloto.' }, 503)
     }
     if (!reserved) return reply({ error: 'Límite de cinco consultas diarias del piloto alcanzado.' }, 429)
+    // The same daily attempt covers one transcription + one central reply.
+    // No audio leaves the pilot until all scope/evidence/quota checks succeeded.
+    let transcripcion: string | undefined
+    if (audio) {
+      try { transcripcion = await transcribeSyntheticPilotAudio({ ...body, audio, consent: true }, openAiKey, process.env) }
+      catch { return reply({ error: 'No se pudo transcribir la pregunta ficticia. No se registró ningún evento.' }, 502) }
+      query = pilotAudioQuestion(body, transcripcion)
+      if (!query) return reply({ error: 'Transcripción no apta para la consulta ficticia. No se consultó al asistente.' }, 400)
+    }
+    if (!query) return reply({ error: 'Consulta no permitida.' }, 400)
+    const { pregunta } = query
     const respuesta = await generateVivaAssistantReply({
       ot: { id: otId, empresa_id: empresaId, folio: 71, titulo: pilotFixture.title,
         descripcion_solicitud: 'Ejercicio sintético sin equipos ni clientes reales.' },
       pregunta, caso: caso.data, eventos: eventos.data, decisiones: [], relaciones: [],
       syntheticPilot: query.abierta,
+      voiceBrief: !!audio,
       openAiKey, openAiModel: process.env.OPENAI_MODEL || 'gpt-5.5'
     })
-    return reply({ usuario: scope.usuario, empresaId, otId, casoId, respuesta, iaInvocada: true })
+    return reply({ usuario: scope.usuario, empresaId, otId, casoId, respuesta, iaInvocada: true, ...(transcripcion === undefined ? {} : { transcripcion }) })
   } catch {
     // Never return provider internals, credentials or text to diagnostic logs.
     return reply({ error: 'La consulta al asistente no pudo completarse. Tus observaciones no se modificaron.' }, 502)
