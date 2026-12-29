@@ -158,3 +158,8 @@ export async function transcribeSyntheticPilotAudio(
   if (!text) throw Error('No se detectó voz clara.')
   return text
 }
+
+// V79 temporary quota extension: UTC day only; automatically returns to five.
+export function pilotDailyQuota(now = new Date()): number {
+  return now.toISOString().slice(0, 10) === '2026-12-29' ? 20 : 5
+}

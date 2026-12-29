@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { GET as verifyContext } from '../context/route'
 import { loadVivaAssistantCaseData, validateVivaAssistantCaseData } from '@/lib/ot/viva-assistant-context'
 import { generateVivaAssistantReply } from '@/lib/ot/viva-assistant-engine'
-import { pilotFixture, parsePilotQuery, matchesPilotFixture, isSyntheticEvidence, parsePilotAudioForm, pilotAudioQuestion, transcribeSyntheticPilotAudio } from '@/lib/ot/bridge-pilot-assistant'
+import { pilotDailyQuota, pilotFixture, parsePilotQuery, matchesPilotFixture, isSyntheticEvidence, parsePilotAudioForm, pilotAudioQuestion, transcribeSyntheticPilotAudio } from '@/lib/ot/bridge-pilot-assistant'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -78,13 +78,14 @@ export async function POST(request: NextRequest) {
     if (!openAiKey) return reply({ error: 'La clave de IA del entorno de pruebas no está configurada.' }, 503)
     // Unique daily slots remain effective under concurrency or serverless restarts.
     // No quota is restored after a provider failure (a request may have been billed).
+    const dailyQuota = pilotDailyQuota()
     let reserved = false
-    for (let slot = 1; slot <= 5; slot++) {
+    for (let slot = 1; slot <= dailyQuota; slot++) {
       const claim = await db.from('bridge_ai_quota').insert({ usuario_id: scope.usuario, slot })
       if (!claim.error) { reserved = true; break }
       if (claim.error.code !== '23505') return reply({ error: 'No se pudo verificar el límite del piloto.' }, 503)
     }
-    if (!reserved) return reply({ error: 'Límite de cinco consultas diarias del piloto alcanzado.' }, 429)
+    if (!reserved) return reply({ error: `Límite de ${dailyQuota} consultas diarias del piloto alcanzado.` }, 429)
     // The same daily attempt covers one transcription + one central reply.
     // No audio leaves the pilot until all scope/evidence/quota checks succeeded.
     let transcripcion: string | undefined
