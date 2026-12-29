@@ -63,6 +63,29 @@ final class BridgeTechnicalAssistantTests: XCTestCase {
         XCTAssertFalse(BridgeTechnicalIntent.isVerification("¿Qué mediciones tenemos?"))
     }
 
+    func testConditionalTechnicalFollowupsRecognizePendingChecksWithoutWakeWord() {
+        for phrase in [
+            "Si realizamos las mediciones y el voltaje se encuentra OK los 24 vol que otro parámetro podría revisar",
+            "Qué otro parámetro podría revisar si los 24 V están correcto",
+            "Tralixia, qué otro parámetro podría revisar",
+            "Si medimos 24 VDC, qué otro parámetro deberíamos revisar",
+            "Qué otra prueba podría realizar en el motor",
+            "Si el motor se detiene, qué otra verificación podría hacer"
+        ] {
+            XCTAssertEqual(BridgeTechnicalIntent.parse(phrase), .pending, phrase)
+        }
+        for phrase in [
+            "Si el voltaje está correcto, mañana revisamos el motor",
+            "Qué otro parámetro podría revisar en la receta",
+            "Si el motor se detiene, qué otro parámetro podría revisar para guardar observación",
+            "Si el motor funciona, qué otro parámetro podría revisar para modificar la decisión",
+            "El técnico dijo que otro parámetro podría revisar",
+            "Qué mediciones y causas tenemos"
+        ] {
+            XCTAssertNil(BridgeTechnicalIntent.parse(phrase), phrase)
+        }
+    }
+
     func testFactsAreTypedHumanRecordsNotFreeTextOrAI() throws {
         let rows = [event("hallazgo", "Hallazgo A"), event("resultado", "Resultado B", certainty: "confirmado"),
                     event("observacion", "Se confirma falla C"), event("hallazgo", "Inventado IA", author: "asistente"),

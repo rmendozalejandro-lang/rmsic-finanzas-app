@@ -70,12 +70,33 @@ enum BridgeTechnicalIntent: Equatable {
     static func parse(_ raw: String) -> Self? {
         if let exact = parseExact(raw) { return exact }
         let tokens = words(raw)
-        guard isQuestion(tokens), tokens.count <= 32, !hasControl(tokens) else { return nil }
+        guard tokens.count <= 32, !hasControl(tokens) else { return nil }
         let set = Set(tokens)
         let phrase = tokens.joined(separator: " ")
         func any(_ values: [String]) -> Bool { !set.isDisjoint(with: values) }
         // Reject observation/navigation language even when phrased as a question.
         if any(["observacion", "observaciones", "dictado", "dictar", "fotografia", "foto", "empresas", "ordenes", "sesion"]) { return nil }
+
+        // A spoken troubleshooting question can start with its premise ("si ...")
+        // or use an abbreviated electrical unit ("24 V"). Match only an explicit
+        // read-only request for another check, not arbitrary conditional speech.
+        // The normal listening path still sends only the predefined pending intent.
+        func nextCheckStarts(at index: Int) -> Bool {
+            guard index + 4 < tokens.count else { return false }
+            return tokens[index] == "que" && ["otro", "otra", "otros", "otras"].contains(tokens[index + 1]) &&
+                ["parametro", "parametros", "verificacion", "verificaciones", "prueba", "pruebas"].contains(tokens[index + 2]) &&
+                ["podria", "podrias", "podriamos", "puedo", "podemos", "deberia", "deberiamos"].contains(tokens[index + 3]) &&
+                ["revisar", "verificar", "comprobar", "hacer", "realizar", "medir", "chequear"].contains(tokens[index + 4])
+        }
+        let hasVoltageUnit = zip(tokens, tokens.dropFirst()).contains { pair in
+            Double(pair.0) != nil && ["v", "vdc", "vac", "vol", "volt", "volts", "voltios"].contains(pair.1)
+        }
+        let hasTechnicalPremise = any(["medicion", "mediciones", "voltaje", "tension", "corriente", "motor",
+                                      "equipo", "falla", "temperatura", "presion", "resistencia", "voltios", "vdc", "vac"]) || hasVoltageUnit
+        let explicitNextCheck = nextCheckStarts(at: 0) ||
+            (tokens.first == "si" && tokens.indices.dropFirst().contains(where: { nextCheckStarts(at: $0) }))
+        if explicitNextCheck && (isDirected(raw) || hasTechnicalPremise) { return .pending }
+        guard isQuestion(tokens) else { return nil }
 
         let pending = any(["pendiente", "pendientes", "faltan", "falta", "faltaria", "faltarian",
                            "recomiendas", "recomendarias", "sugieres", "sugerencias", "deberiamos", "deberia", "queda", "quedan", "toca"])
