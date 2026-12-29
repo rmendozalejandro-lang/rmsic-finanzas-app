@@ -80,6 +80,11 @@ struct BridgeHomeView: View {
 
     var body: some View {
         NavigationStack {
+            monitoredForm
+        }
+    }
+
+    private var bridgeForm: some View {
             Form {
                 Section("Conexión Meta Wearables") {
                     LabeledContent("Autorización Meta AI", value: registrationStatus)
@@ -214,124 +219,7 @@ struct BridgeHomeView: View {
                         voice.stopReply()
                     }
                 }
-                Section("Prueba de comandos por voz") {
-                    LabeledContent("Micrófono", value: voice.inputName)
-                    LabeledContent("Escucha", value: voice.status)
-                    Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
-                        .font(.footnote)
-                    if authorized && !pilotToken.isEmpty {
-                        if BridgeOpenPilotQuestion.matchesScope(companyID: pilotCompanyID, orderID: pilotOrderID) {
-                            Toggle("Consultas abiertas · OT ficticia", isOn: $openPilotQuestions)
-                                .disabled(voice.busy || offlineLocalMode)
-                            Text("Al activar, autorizas enviar a OpenAI el texto completo de las preguntas dirigidas a Tralixia sobre la OT 71 ficticia. No dictes nombres, datos de clientes, credenciales ni información real. Comienza cada consulta con Tralixia. Las observaciones y comandos de control conservan su flujo local.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                            if openPilotQuestions && !offlineLocalMode {
-                                Text("V74 · Comparación de transcripción. Graba una sola pregunta ficticia en privado. El audio queda en memoria hasta que confirmes expresamente su envío a OpenAI. No uses datos reales ni voces de terceros. Consume una consulta del límite diario. La escucha normal y el dictado siguen siendo locales.")
-                                    .font(.footnote)
-                                Button("Grabar pregunta ficticia · V74") {
-                                    speech.stopSpeaking(at: .immediate)
-                                    guard authorized, registered, bluetoothOutput, scenePhase == .active else { return }
-                                    lastActivity = Date()
-                                    pilotCloudTranscript = ""
-                                    pilotAppleTranscript = ""
-                                    voice.start(continuous: false, pauseMs: pauseMs, adaptive: false, openQuestions: true, pilotAudio: true)
-                                }.disabled(voice.busy || pilotRequest != nil || !authorized)
-                                Toggle("Continuidad de conversación · OT ficticia", isOn: $pilotKeepContext)
-                                    .disabled(voice.busy || pilotRequest != nil)
-                                Text("Opcional: al confirmar cada pregunta, se enviará también el último intercambio ficticio (texto de pregunta y respuesta) a OpenAI. Solo en memoria durante esta conversación; nunca se registra en la OT. Desactivado por defecto.")
-                                    .font(.footnote).foregroundStyle(.secondary)
-                                Text("V79 · Piloto manos libres, iPhone desbloqueado. En privado y sin datos reales: di Nueva consulta, espera el aviso, formula tu pregunta y confirma Sí, autorizo o Enviar consulta; para cancelar, di Descartar consulta. Si el ruido impide confirmar, puedes usar el botón de envío. Finalizar conversación detiene el piloto. No se envían los comandos locales.")
-                                    .font(.footnote)
-                                Button("Iniciar piloto manos libres · V79") {
-                                    speech.stopSpeaking(at: .immediate)
-                                    guard authorized, registered, bluetoothOutput, scenePhase == .active else { return }
-                                    lastActivity = Date()
-                                    pilotCloudTranscript = ""
-                                    pilotAppleTranscript = ""
-                                    pilotPriorTurn = nil
-                                    voice.start(continuous: true, pauseMs: pauseMs, adaptive: false, openQuestions: true,
-                                                pilotAudio: true, pilotVoiceConsent: true, pilotHistoryConsent: pilotKeepContext, pilotAudioHandler: handlePilotAudio)
-                                }.disabled(voice.busy || pilotRequest != nil || !authorized)
-                                if voice.pilotVoiceMode {
-                                    LabeledContent("Diagnóstico local", value: voice.pilotControlStatus)
-                                        .font(.footnote)
-                                    Button("Nueva consulta · manual") { voice.startPilotQuestionManually() }
-                                        .disabled(!voice.canManuallyStartPilotQuestion || !authorized || !registered || !bluetoothOutput || scenePhase != .active)
-                                }
-                                if voice.hasPendingPilotAudio {
-                                    Text("Apple: " + (voice.lastCommand.isEmpty ? "Sin texto reconocido" : voice.lastCommand))
-                                        .font(.footnote).textSelection(.enabled)
-                                }
-                                if voice.hasPendingPilotAudio {
-                                    Button(voice.pilotVoiceMode && pilotKeepContext ? "Enviar audio y contexto ficticio a OpenAI" : "Enviar audio ficticio a OpenAI") {
-                                        pilotAppleTranscript = voice.lastCommand
-                                        voice.submitPilotAudio(handler: handlePilotAudio)
-                                    }.disabled(!voice.canManuallyConfirmPilotAudio || !authorized || !registered || !bluetoothOutput || scenePhase != .active)
-                                    Button("Descartar audio", role: .destructive) { voice.cancel() }
-                                }
-                                if !pilotCloudTranscript.isEmpty {
-                                    Text("Apple: " + (pilotAppleTranscript.isEmpty ? "Sin texto reconocido" : pilotAppleTranscript)).font(.footnote)
-                                    Text("OT Viva: " + pilotCloudTranscript).font(.footnote).textSelection(.enabled)
-                                }
-                            }
-                        } else {
-                            Text("Asistencia técnica de solo lectura. Las consultas abiertas de IA están limitadas a la OT 71 ficticia.")
-                                .font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
-                    Toggle("Modo manos libres con pantalla bloqueada", isOn: $handsFree)
-                        .disabled(voice.busy || !authorized || (pilotToken.isEmpty && !offlineLocalMode))
-                    Text("Permite escuchar en segundo plano durante una conversación autorizada. El micrófono permanece activo; finaliza la conversación cuando termines.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Toggle("Ritmo adaptativo", isOn: $adaptivePacing).disabled(voice.busy)
-                    Picker("Ritmo base", selection: $pauseMs) {
-                        Text("Rápido (1,8 s)").tag(1800)
-                        Text("Natural (3,5 s)").tag(3500)
-                        Text("Paciente (6 s)").tag(6000)
-                    }.disabled(voice.busy)
-                    Text("En ritmo adaptativo, los comandos de lectura cortos esperan 1,2 s. El dictado conserva al menos 3,5 s de pausa.").font(.footnote).foregroundStyle(.secondary)
-                    LabeledContent("Modo", value: voice.dictating ? "Observación técnica" : "Conversación")
-                    if authorized, let timing = voice.lastLatency {
-                        LabeledContent("Escucha → primer texto", value: latencyLabel(timing.firstTextMs))
-                        LabeledContent("Pausa de cierre", value: latencyLabel(timing.endpointMs))
-                        LabeledContent("Consulta / procesamiento", value: latencyLabel(timing.processingMs))
-                        LabeledContent("Inicio de síntesis", value: latencyLabel(timing.synthesisMs))
-                        LabeledContent("Último texto → inicio de voz", value: latencyLabel(timing.responseMs))
-                        Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En V74–V78, último texto → voz incluye la confirmación; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
-                    }
-                    if authorized && voice.dictating { Text("Dictado activo: espera a que termine el aviso hablado antes de comenzar.").font(.footnote) }
-                    if authorized && !voice.lastObservation.isEmpty {
-                        Text("Última observación local: " + voice.lastObservation)
-                    }
-                    Button("Iniciar escucha") {
-                        speech.stopSpeaking(at: .immediate)
-                        guard authorized else { lockAccess(); return }
-                        lastActivity = Date()
-                        voice.start(continuous: continuous, pauseMs: pauseMs, adaptive: adaptivePacing, openQuestions: openPilotQuestions, commandHandler: handlePilotCommand)
-                    }
-                    .disabled(voice.busy || !authorized)
-                    Button("Iniciar observación técnica") {
-                        speech.stopSpeaking(at: .immediate)
-                        guard authorized else { lockAccess(); return }
-                        lastActivity = Date()
-                        guard pilotToken.isEmpty && !offlineLocalMode else { pilotStatus = "Usa Iniciar escucha y di iniciar observación técnica para verificar permisos."; return }
-                        voice.start(continuous: continuous, pauseMs: pauseMs, adaptive: adaptivePacing, dictation: true, commandHandler: handlePilotCommand)
-                    }.disabled(voice.busy || !authorized)
-                    Button(voice.dictating ? "Finalizar observación" : "Detener y responder") {
-                        voice.finish()
-                    }
-                    .disabled(!voice.listening)
-                    Button("Finalizar conversación", role: .cancel) {
-                        voice.cancel()
-                    }
-                    .disabled(!voice.busy)
-                    Text(!authorized ? "Acceso bloqueado" : (voice.transcript.isEmpty ? "Sin texto reconocido" : voice.transcript))
-                    if authorized && !voice.lastCommand.isEmpty { Text("Último comando procesado: " + voice.lastCommand).font(.footnote) }
-                    if authorized && !voice.reply.isEmpty {
-                        Text(voice.reply).foregroundStyle(.secondary)
-                    }
-                }
+                voiceTrialSection
                 Section("Cámara Meta · prueba local") {
                     Text("Captura solicitada expresamente. La imagen permanece en memoria; no se envía a ninguna OT.")
                         .font(.footnote)
@@ -354,6 +242,10 @@ struct BridgeHomeView: View {
                     Label("Consultas y evidencias reales: no habilitadas aquí", systemImage: "lock.shield")
                 }
             }
+    }
+
+    private var sessionObservedForm: some View {
+        bridgeForm
             .navigationTitle("Tralixia Bridge")
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active && voice.isPilotAudioTrial {
@@ -395,6 +287,10 @@ struct BridgeHomeView: View {
             .onChange(of: voice.status) { _, status in
                 if status.contains("desconectad") && pilotResumeUntil == nil { lockAccess() }
             }
+    }
+
+    private var monitoredForm: some View {
+        sessionObservedForm
             .task {
                 guard !observingRegistration else { return }
                 observingRegistration = true
@@ -445,6 +341,131 @@ struct BridgeHomeView: View {
                 for await ids in Wearables.shared.devicesStream() {
                     deviceCount = ids.count
                 }
+            }
+    }
+
+    private var voiceTrialSection: some View {
+        Section("Prueba de comandos por voz") {
+            LabeledContent("Micrófono", value: voice.inputName)
+            LabeledContent("Escucha", value: voice.status)
+            Text("Prueba local. Solo se activa al pulsar Iniciar escucha. Requiere reconocimiento de voz en el dispositivo.")
+                .font(.footnote)
+            pilotVoiceControls
+            Toggle("Conversación continua", isOn: $continuous).disabled(voice.busy)
+            Toggle("Modo manos libres con pantalla bloqueada", isOn: $handsFree)
+                .disabled(voice.busy || !authorized || (pilotToken.isEmpty && !offlineLocalMode))
+            Text("Permite escuchar en segundo plano durante una conversación autorizada. El micrófono permanece activo; finaliza la conversación cuando termines.")
+                .font(.footnote).foregroundStyle(.secondary)
+            Toggle("Ritmo adaptativo", isOn: $adaptivePacing).disabled(voice.busy)
+            Picker("Ritmo base", selection: $pauseMs) {
+                Text("Rápido (1,8 s)").tag(1800)
+                Text("Natural (3,5 s)").tag(3500)
+                Text("Paciente (6 s)").tag(6000)
+            }.disabled(voice.busy)
+            Text("En ritmo adaptativo, los comandos de lectura cortos esperan 1,2 s. El dictado conserva al menos 3,5 s de pausa.").font(.footnote).foregroundStyle(.secondary)
+            LabeledContent("Modo", value: voice.dictating ? "Observación técnica" : "Conversación")
+            if authorized, let timing = voice.lastLatency {
+                LabeledContent("Escucha → primer texto", value: latencyLabel(timing.firstTextMs))
+                LabeledContent("Pausa de cierre", value: latencyLabel(timing.endpointMs))
+                LabeledContent("Consulta / procesamiento", value: latencyLabel(timing.processingMs))
+                LabeledContent("Inicio de síntesis", value: latencyLabel(timing.synthesisMs))
+                LabeledContent("Último texto → inicio de voz", value: latencyLabel(timing.responseMs))
+                Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En V74–V78, último texto → voz incluye la confirmación; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
+            }
+            if authorized && voice.dictating { Text("Dictado activo: espera a que termine el aviso hablado antes de comenzar.").font(.footnote) }
+            if authorized && !voice.lastObservation.isEmpty {
+                Text("Última observación local: " + voice.lastObservation)
+            }
+            Button("Iniciar escucha") {
+                speech.stopSpeaking(at: .immediate)
+                guard authorized else { lockAccess(); return }
+                lastActivity = Date()
+                voice.start(continuous: continuous, pauseMs: pauseMs, adaptive: adaptivePacing, openQuestions: openPilotQuestions, commandHandler: handlePilotCommand)
+            }
+            .disabled(voice.busy || !authorized)
+            Button("Iniciar observación técnica") {
+                speech.stopSpeaking(at: .immediate)
+                guard authorized else { lockAccess(); return }
+                lastActivity = Date()
+                guard pilotToken.isEmpty && !offlineLocalMode else { pilotStatus = "Usa Iniciar escucha y di iniciar observación técnica para verificar permisos."; return }
+                voice.start(continuous: continuous, pauseMs: pauseMs, adaptive: adaptivePacing, dictation: true, commandHandler: handlePilotCommand)
+            }.disabled(voice.busy || !authorized)
+            Button(voice.dictating ? "Finalizar observación" : "Detener y responder") {
+                voice.finish()
+            }
+            .disabled(!voice.listening)
+            Button("Finalizar conversación", role: .cancel) {
+                voice.cancel()
+            }
+            .disabled(!voice.busy)
+            Text(!authorized ? "Acceso bloqueado" : (voice.transcript.isEmpty ? "Sin texto reconocido" : voice.transcript))
+            if authorized && !voice.lastCommand.isEmpty { Text("Último comando procesado: " + voice.lastCommand).font(.footnote) }
+            if authorized && !voice.reply.isEmpty {
+                Text(voice.reply).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var pilotVoiceControls: some View {
+        if authorized && !pilotToken.isEmpty {
+            if BridgeOpenPilotQuestion.matchesScope(companyID: pilotCompanyID, orderID: pilotOrderID) {
+                Toggle("Consultas abiertas · OT ficticia", isOn: $openPilotQuestions)
+                    .disabled(voice.busy || offlineLocalMode)
+                Text("Al activar, autorizas enviar a OpenAI el texto completo de las preguntas dirigidas a Tralixia sobre la OT 71 ficticia. No dictes nombres, datos de clientes, credenciales ni información real. Comienza cada consulta con Tralixia. Las observaciones y comandos de control conservan su flujo local.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                if openPilotQuestions && !offlineLocalMode {
+                    Text("V74 · Comparación de transcripción. Graba una sola pregunta ficticia en privado. El audio queda en memoria hasta que confirmes expresamente su envío a OpenAI. No uses datos reales ni voces de terceros. Consume una consulta del límite diario. La escucha normal y el dictado siguen siendo locales.")
+                        .font(.footnote)
+                    Button("Grabar pregunta ficticia · V74") {
+                        speech.stopSpeaking(at: .immediate)
+                        guard authorized, registered, bluetoothOutput, scenePhase == .active else { return }
+                        lastActivity = Date()
+                        pilotCloudTranscript = ""
+                        pilotAppleTranscript = ""
+                        voice.start(continuous: false, pauseMs: pauseMs, adaptive: false, openQuestions: true, pilotAudio: true)
+                    }.disabled(voice.busy || pilotRequest != nil || !authorized)
+                    Toggle("Continuidad de conversación · OT ficticia", isOn: $pilotKeepContext)
+                        .disabled(voice.busy || pilotRequest != nil)
+                    Text("Opcional: al confirmar cada pregunta, se enviará también el último intercambio ficticio (texto de pregunta y respuesta) a OpenAI. Solo en memoria durante esta conversación; nunca se registra en la OT. Desactivado por defecto.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Text("V79 · Piloto manos libres, iPhone desbloqueado. En privado y sin datos reales: di Nueva consulta, espera el aviso, formula tu pregunta y confirma Sí, autorizo o Enviar consulta; para cancelar, di Descartar consulta. Si el ruido impide confirmar, puedes usar el botón de envío. Finalizar conversación detiene el piloto. No se envían los comandos locales.")
+                        .font(.footnote)
+                    Button("Iniciar piloto manos libres · V79") {
+                        speech.stopSpeaking(at: .immediate)
+                        guard authorized, registered, bluetoothOutput, scenePhase == .active else { return }
+                        lastActivity = Date()
+                        pilotCloudTranscript = ""
+                        pilotAppleTranscript = ""
+                        pilotPriorTurn = nil
+                        voice.start(continuous: true, pauseMs: pauseMs, adaptive: false, openQuestions: true,
+                                    pilotAudio: true, pilotVoiceConsent: true, pilotHistoryConsent: pilotKeepContext, pilotAudioHandler: handlePilotAudio)
+                    }.disabled(voice.busy || pilotRequest != nil || !authorized)
+                    if voice.pilotVoiceMode {
+                        LabeledContent("Diagnóstico local", value: voice.pilotControlStatus)
+                            .font(.footnote)
+                        Button("Nueva consulta · manual") { voice.startPilotQuestionManually() }
+                            .disabled(!voice.canManuallyStartPilotQuestion || !authorized || !registered || !bluetoothOutput || scenePhase != .active)
+                    }
+                    if voice.hasPendingPilotAudio {
+                        Text("Apple: " + (voice.lastCommand.isEmpty ? "Sin texto reconocido" : voice.lastCommand))
+                            .font(.footnote).textSelection(.enabled)
+                    }
+                    if voice.hasPendingPilotAudio {
+                        Button(voice.pilotVoiceMode && pilotKeepContext ? "Enviar audio y contexto ficticio a OpenAI" : "Enviar audio ficticio a OpenAI") {
+                            pilotAppleTranscript = voice.lastCommand
+                            voice.submitPilotAudio(handler: handlePilotAudio)
+                        }.disabled(!voice.canManuallyConfirmPilotAudio || !authorized || !registered || !bluetoothOutput || scenePhase != .active)
+                        Button("Descartar audio", role: .destructive) { voice.cancel() }
+                    }
+                    if !pilotCloudTranscript.isEmpty {
+                        Text("Apple: " + (pilotAppleTranscript.isEmpty ? "Sin texto reconocido" : pilotAppleTranscript)).font(.footnote)
+                        Text("OT Viva: " + pilotCloudTranscript).font(.footnote).textSelection(.enabled)
+                    }
+                }
+            } else {
+                Text("Asistencia técnica de solo lectura. Las consultas abiertas de IA están limitadas a la OT 71 ficticia.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
     }
