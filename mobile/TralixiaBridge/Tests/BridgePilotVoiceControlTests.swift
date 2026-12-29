@@ -21,6 +21,19 @@ final class BridgePilotVoiceControlTests: XCTestCase {
         XCTAssertEqual(BridgePilotVoiceControl.decide("Galaxia, qué medimos", phase: .waiting, finalized: true), .ignore)
     }
 
+    func testManualFallbackIsOnlyAvailableForAnUnexpiredPendingQuestion() {
+        XCTAssertTrue(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: true, phase: .confirming, pending: true, listening: true, endingControl: false, unexpired: true))
+        XCTAssertTrue(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: false, phase: .question, pending: true, listening: false, endingControl: false, unexpired: true))
+        for phase in [BridgePilotVoiceControl.Phase.waiting, .question, .processing] {
+            XCTAssertFalse(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: true, phase: phase, pending: true, listening: true, endingControl: false, unexpired: true))
+        }
+        XCTAssertFalse(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: true, phase: .confirming, pending: false, listening: true, endingControl: false, unexpired: true))
+        XCTAssertFalse(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: true, phase: .confirming, pending: true, listening: true, endingControl: false, unexpired: false))
+        XCTAssertFalse(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: true, phase: .confirming, pending: true, listening: false, endingControl: false, unexpired: true))
+        XCTAssertFalse(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: true, phase: .confirming, pending: true, listening: true, endingControl: true, unexpired: true))
+        XCTAssertEqual(BridgePilotVoiceControl.responseBudgetSeconds, 35)
+    }
+
     func testDiscardAndStopDoNotAuthorizeUpload() {
         XCTAssertEqual(BridgePilotVoiceControl.decide("Descartar consulta.", phase: .confirming, finalized: true), .discard)
         XCTAssertEqual(BridgePilotVoiceControl.decide("Finalizar conversación", phase: .confirming, finalized: true), .stop)

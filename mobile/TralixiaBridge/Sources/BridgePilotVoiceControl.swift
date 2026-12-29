@@ -7,6 +7,15 @@ enum BridgePilotVoiceControl {
     enum Command: Equatable { case start, send, discard, stop }
     enum Decision: Equatable { case start, send, discard, stop, ignore }
 
+    static let responseBudgetSeconds: Double = 35
+    static let timeoutMessage = "OT Viva no respondió a tiempo. No se reenviará automáticamente. Puedes iniciar otra consulta."
+
+    static func canManuallyConfirm(pilotVoiceMode: Bool, phase: Phase, pending: Bool, listening: Bool, endingControl: Bool, unexpired: Bool) -> Bool {
+        guard pending, unexpired else { return false }
+        if !pilotVoiceMode { return phase == .question && !listening }
+        return phase == .confirming && listening && !endingControl
+    }
+
     static func command(_ raw: String) -> Command? {
         let text = raw.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "es-CL"))
             .lowercased()
