@@ -1,5 +1,7 @@
+import { generateVivaAssistantReply, VivaAssistantError } from '@/lib/ot/viva-assistant-engine'
 import { NextRequest } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+import { loadVivaAssistantCaseData } from '@/lib/ot/viva-assistant-context'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -19,21 +21,6 @@ function jsonResponse(data: unknown, status = 200) {
 
 function jsonError(message: string, status = 500) {
   return jsonResponse({ error: message }, status)
-}
-
-function extraerTextoRespuesta(data: any) {
-  if (typeof data?.output_text === 'string') return data.output_text.trim()
-  if (!Array.isArray(data?.output)) return ''
-
-  return data.output
-    .flatMap((item: any) => item?.content || [])
-    .map((content: any) => {
-      if (typeof content?.text === 'string') return content.text
-      if (typeof content?.content === 'string') return content.content
-      return ''
-    })
-    .join('\n')
-    .trim()
 }
 
 export async function POST(
@@ -144,44 +131,7 @@ export async function POST(
 
     const casoId = casoLinkResp.data.caso_id
 
-    const [casoResp, sesionResp, eventosResp, decisionesResp, relacionesResp] = await Promise.all([
-      admin
-        .from('asistente_casos')
-        .select('id,titulo,descripcion_inicial,estado')
-        .eq('id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .maybeSingle(),
-      admin
-        .from('asistente_sesiones')
-        .select('id,estado,iniciado_at')
-        .eq('caso_id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .eq('estado', 'en_curso')
-        .order('iniciado_at', { ascending: false })
-        .limit(1)
-        .maybeSingle(),
-      admin
-        .from('asistente_eventos')
-        .select('id,tipo_evento,nivel_certeza,autor_tipo,texto_original,ocurrido_at,estado_validacion')
-        .eq('caso_id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .eq('estado', 'activo')
-        .order('ocurrido_at', { ascending: false })
-        .limit(30),
-      admin
-        .from('asistente_decisiones')
-        .select('id,evento_id,actor_tipo,actor_nombre_snapshot,decision,motivo,decidido_at')
-        .eq('caso_id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .order('decidido_at', { ascending: true }),
-      admin
-        .from('asistente_evento_relaciones')
-        .select('id,evento_origen_id,evento_destino_id,tipo_relacion,observacion,created_at,activo')
-        .eq('caso_id', casoId)
-        .eq('empresa_id', ot.empresa_id)
-        .eq('activo', true)
-        .order('created_at', { ascending: true }),
-    ])
+    const [casoResp, sesionResp, eventosResp, decisionesResp, relacionesResp] = await loadVivaAssistantCaseData(admin, ot.empresa_id, casoId)
 
     if (casoResp.error || !casoResp.data) {
       return jsonError(casoResp.error?.message || 'No se encontró el caso OT Viva.', 404)
@@ -195,126 +145,7 @@ export async function POST(
     const decisiones = decisionesResp.data || []
     const relaciones = relacionesResp.data || []
 
-    const decisionesVigentesPorEvento = new Map<
-      string,
-      (typeof decisiones)[number]
-    >()
-
-    for (const decision of decisiones) {
-      if (!decision.evento_id) continue
-      decisionesVigentesPorEvento.set(decision.evento_id, decision)
-    }
-
-    const contextoEventos = eventos
-      .map((item, index) => {
-        const decisionVigente = decisionesVigentesPorEvento.get(item.id)
-        const sufijoDecision = decisionVigente
-          ? ` | DECISIÓN HUMANA VIGENTE: ${decisionVigente.decision}`
-          : ''
-
-        return `${index + 1}. [ID ${item.id} | ${item.tipo_evento} | ${item.nivel_certeza} | ${item.autor_tipo}${sufijoDecision}] ${item.texto_original}`
-      })
-      .join('\n')
-
-    const contextoDecisiones = decisiones.length
-      ? Array.from(decisionesVigentesPorEvento.values())
-          .sort(
-            (a, b) =>
-              new Date(b.decidido_at).getTime() -
-              new Date(a.decidido_at).getTime()
-          )
-          .map(
-            (item, index) =>
-              `${index + 1}. Evento ${item.evento_id}: ${item.decision.toUpperCase()} por ${item.actor_nombre_snapshot || item.actor_tipo || 'persona'} el ${item.decidido_at}. Fundamento: ${item.motivo || 'Sin fundamento registrado.'}`
-          )
-          .join('\n')
-      : 'No hay decisiones humanas estructuradas registradas.'
-
-    const contextoRelaciones = relaciones.length
-      ? relaciones
-          .map(
-            (item, index) =>
-              `${index + 1}. Evento ${item.evento_origen_id} ${item.tipo_relacion} evento ${item.evento_destino_id}${item.observacion ? `: ${item.observacion}` : ''}`
-          )
-          .join('\n')
-      : 'No hay relaciones técnicas activas registradas.'
-
-    const developerInstructions = `
-Eres el Asistente Técnico de Tralixia para una orden de trabajo industrial.
-
-Reglas obligatorias:
-- Trabaja únicamente con el contexto entregado de ESTA empresa, ESTA OT y ESTE caso.
-- No inventes información que no aparezca en el contexto.
-- No asumas datos de otras empresas, clientes, OT o conversaciones.
-- Si falta información, dilo explícitamente.
-- Distingue entre hechos registrados, hipótesis y sugerencias.
-- Las DECISIONES HUMANAS ESTRUCTURADAS entregadas en el contexto son la fuente de verdad para el estado actual de una hipótesis.
-- Si un texto histórico, una respuesta anterior de IA o un evento previo contradice una decisión humana estructurada posterior, considera ese texto como antecedente histórico y NO como estado vigente.
-- Cuando existan varias decisiones estructuradas para la misma hipótesis, manda exclusivamente la más reciente por decidido_at; conserva las anteriores solo como trazabilidad.
-- Nunca deduzcas una confirmación o descarte vigente leyendo frases como "decisión humana", "se confirma" o "se descarta" dentro del texto libre de un evento. El estado vigente solo proviene de la sección "Decisiones humanas vigentes".
-- No confirmes ni descartes por cuenta propia una hipótesis que no tenga decisión humana estructurada vigente: eso corresponde a una persona.
-- Puedes proponer verificaciones, pruebas o hipótesis, pero debes identificarlas como propuestas.
-- Prioriza seguridad industrial y no sugieras intervenir equipos energizados o protegidos sin procedimientos adecuados.
-- Responde en español de Chile, de forma técnica y clara.
-- Por defecto usa MODO OPERACIONAL: respuesta breve, directa y accionable para terreno.
-- En modo operacional entrega como máximo 3 a 5 verificaciones prioritarias y evita explicaciones largas.
-- Si el técnico pide "más detalle", "explícamelo técnicamente", "explícalo para el cliente" o una variante equivalente, adapta la profundidad de la respuesta.
-- No uses Markdown con encabezados, negritas ni separadores; devuelve texto plano limpio y fácil de leer en celular.
-`.trim()
-
-    const userInput = `
-Contexto autorizado de Tralixia:
-Empresa ID: ${ot.empresa_id}
-OT: ${ot.folio || ot.id}
-Título: ${ot.titulo || 'No informado'}
-Solicitud: ${ot.descripcion_solicitud || 'No informada'}
-Caso OT Viva: ${casoResp.data.titulo || 'Sin título'}
-Estado caso: ${casoResp.data.estado}
-
-Eventos registrados en este caso:
-${contextoEventos || 'No hay eventos registrados.'}
-
-Decisiones humanas vigentes (fuente de verdad):
-${contextoDecisiones}
-
-Relaciones técnicas activas:
-${contextoRelaciones}
-
-Consulta del técnico:
-${pregunta}
-`.trim()
-
-    const aiResp = await fetch('https://api.openai.com/v1/responses', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${openAiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: openAiModel,
-        store: false,
-        max_output_tokens: 1200,
-        input: [
-          { role: 'developer', content: developerInstructions },
-          { role: 'user', content: userInput },
-        ],
-      }),
-    })
-
-    const aiData = await aiResp.json()
-
-    if (!aiResp.ok) {
-      return jsonError(
-        aiData?.error?.message || 'No fue posible consultar el asistente IA.',
-        aiResp.status
-      )
-    }
-
-    const respuesta = extraerTextoRespuesta(aiData)
-
-    if (!respuesta) {
-      return jsonError('El asistente IA no devolvió una respuesta utilizable.', 500)
-    }
+    const respuesta = await generateVivaAssistantReply({ ot, pregunta, caso: casoResp.data, eventos, decisiones, relaciones, openAiKey, openAiModel })
 
     const externalKey = crypto.randomUUID()
     const insertResp = await admin
@@ -364,6 +195,7 @@ ${pregunta}
       casoId,
     })
   } catch (error) {
+    if (error instanceof VivaAssistantError) return jsonError(error.message, error.status)
     console.error('Error Asistente Técnico OT Viva:', error)
     return jsonError('Error interno al procesar la consulta del asistente.', 500)
   }

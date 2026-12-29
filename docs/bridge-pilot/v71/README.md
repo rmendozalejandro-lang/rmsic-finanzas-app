@@ -1,0 +1,11 @@
+# V71 — central assistant in Bridge, isolated pilot only
+
+This connects Bridge to the **existing** OT Viva assistant engine. No new AI system, production deployment or PR merge. The normal `asistente_ia` capability remains disabled; a separate `bridge_asistente_ia` capability grants the explicit synthetic scope only.
+
+Select RMSIC - Piloto, OT 71 (PILOTO IA FICTICIO - Banco de pruebas). Do not add observations to this reserved test case: the server rejects any alteration of the curated evidence before invoking the provider. Existing pilot orders remain unchanged and continue supporting offline observation workflows. The fixed technical intents are summary, facts, measurements, hypotheses, decisions, pending. "Verificar asistente" remains a no-provider dry run. Voice transcripts are not sent externally; only a predefined question and the two synthetic observations are sent. No AI response is written to OT Viva. Speech uses the already-established local synthesis.
+
+Five attempts per UTC day, maximum two provider calls per attempt. The quota is reserved atomically by a unique database key; errors do not refund attempts. The route requires isolated preview configuration, authenticated membership and OT/case authorization, separate per-user capability, exact synthetic data and existing server-side OpenAI key. No privileged Supabase key in the client. The API does not accept arbitrary technical prompts or actual customer data. Later natural-language trials require a separate privacy review. The real-device/real-provider test is performed by the pilot user after compilation; mocked tests do not prove provider availability.
+
+Test: select OT 71, say "verificar asistente", "qué mediciones tenemos", "hay una causa confirmada", "qué falta verificar". Expected: the measurement is 24 Vdc, no confirmed cause, and safe suggestions clearly separated from facts. Other OTs must not invoke AI. Offline queries must not invoke AI. Dictation, manual hands-free, and pending observations on existing OTs must continue normally.
+
+Database migration was applied exclusively to project epxtdmmggsqwpcmlykoq, not production. Quota uniqueness, authorization, slot range, and inaccessible cross-user insert were verified transactionally and rolled back. The SQL file is a manual pilot migration; do not run it again or against production.

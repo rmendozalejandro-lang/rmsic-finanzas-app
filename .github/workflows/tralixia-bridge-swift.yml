@@ -1,0 +1,138 @@
+name: Tralixia Bridge Swift validation
+
+on:
+  pull_request:
+    paths:
+      - 'lib/ot/bridge-pilot-assistant*'
+      - 'lib/ot/viva-assistant-engine.ts'
+      - 'app/api/bridge/asistente/**'
+      - 'mobile/TralixiaBridge/**'
+      - 'mobile/TralixiaBridgeApp/**'
+      - '.github/workflows/tralixia-bridge-swift.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pilot-assistant-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Test central context and synthetic assistant without external requests
+        run: node --experimental-transform-types --test lib/ot/viva-assistant-context.test.mjs lib/ot/bridge-pilot-assistant.test.mjs
+
+  swift-package-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    container:
+      image: swift:6.0
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Report Swift version
+        run: swift --version
+      - name: Build and test Swift library
+        working-directory: mobile/TralixiaBridge
+        run: swift test
+
+  ios-app-build:
+    runs-on: macos-26-intel
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Select Xcode 26.4.1
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.4.1.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+      - name: Install XcodeGen
+        run: |
+          if ! command -v xcodegen >/dev/null; then brew install xcodegen; fi
+          xcodegen --version
+      - name: Generate iOS project
+        working-directory: mobile/TralixiaBridgeApp
+        run: xcodegen generate
+      - name: Verify generated Wi-Fi entitlements
+        working-directory: mobile/TralixiaBridgeApp
+        run: |
+          set -euo pipefail
+          /usr/bin/plutil -lint TralixiaBridge.entitlements
+          for key in com.apple.developer.networking.HotspotConfiguration com.apple.developer.networking.wifi-info; do
+            test "$(/usr/libexec/PlistBuddy -c "Print :$key" TralixiaBridge.entitlements)" = "true"
+            echo "$key: declared"
+          done
+          xcodebuild -project TralixiaBridge.xcodeproj -scheme TralixiaBridge -configuration Debug -destination 'generic/platform=iOS' -showBuildSettings CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/tralixia-build-settings.txt"
+          grep -E '^[[:space:]]*CODE_SIGN_ENTITLEMENTS = .*TralixiaBridge\.entitlements$' "$RUNNER_TEMP/tralixia-build-settings.txt"
+          echo "Generated signing configuration verified; effective signed entitlements not verified."
+      - name: Resolve Meta SDK
+        working-directory: mobile/TralixiaBridgeApp
+        run: xcodebuild -resolvePackageDependencies -project TralixiaBridge.xcodeproj -scheme TralixiaBridge
+      - name: Compile iOS app without signing
+        working-directory: mobile/TralixiaBridgeApp
+        run: |
+          set -o pipefail
+          xcodebuild -project TralixiaBridge.xcodeproj -scheme TralixiaBridge -configuration Debug -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/tralixia-ios" CODE_SIGNING_ALLOWED=NO build | tee "$RUNNER_TEMP/tralixia-ios-build.log"
+
+      - name: Inspect Meta SDK camera interfaces
+        run: |
+          ROOT="$RUNNER_TEMP/tralixia-ios/SourcePackages"
+          find "$ROOT" -type f -name '*.swiftinterface' | grep -E '/MWDAT(Camera|Core)\.framework/' | grep -E 'arm64-apple-ios\.swiftinterface$' | while IFS= read -r file; do
+            echo "=== $file ==="
+            grep -A 35 -E 'public (class|struct|enum|protocol) (Wearables|WearablesInterface|DeviceSession|DeviceSessionState|AutoDeviceSelector|Permission|PermissionStatus|Announcer|AnyListenerToken|Camera|Stream|StreamState|PhotoData|PhotoCaptureFormat)([ :{]|$)' "$file" || true
+          done
+          echo "SDK interface inspection finished"
+
+      - name: Verify compiled privacy and Meta configuration
+        run: |
+          set -euo pipefail
+          PLIST="$RUNNER_TEMP/tralixia-ios/Build/Products/Debug-iphoneos/TralixiaBridge.app/Info.plist"
+          /usr/bin/plutil -lint "$PLIST"
+          for key in CFBundleIdentifier CFBundleExecutable CFBundleName CFBundlePackageType CFBundleVersion CFBundleShortVersionString; do
+            value="$(/usr/libexec/PlistBuddy -c "Print :$key" "$PLIST")"
+            test -n "$value"
+            case "$value" in *'$('* ) echo "Unexpanded build setting: $key"; exit 1;; esac
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")" = "cl.rmsic.tralixiabridge"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundlePackageType' "$PLIST")" = "APPL"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$PLIST")"
+          test -f "$(dirname "$PLIST")/$EXECUTABLE"
+          for key in NSBluetoothAlwaysUsageDescription NSBluetoothPeripheralUsageDescription; do
+            test -n "$(/usr/libexec/PlistBuddy -c "Print :$key" "$PLIST")"
+          done
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MWDAT:AppLinkURLScheme' "$PLIST")" = "tralixiabridge://"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleURLTypes:0:CFBundleURLSchemes:0' "$PLIST")" = "tralixiabridge"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST")" = "1.0.1"
+          test -n "$(/usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$PLIST")"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :NSBonjourServices:0' "$PLIST")" = "_bonjour._tcp"
+          echo "Compiled local network and Bonjour configuration verified."
+      - name: Package unsigned iOS app for local signing
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/tralixia-ios/Build/Products/Debug-iphoneos/TralixiaBridge.app"
+          test -d "$APP"
+          mkdir -p "$RUNNER_TEMP/tralixia-package/Payload"
+          ditto "$APP" "$RUNNER_TEMP/tralixia-package/Payload/TralixiaBridge.app"
+          cd "$RUNNER_TEMP/tralixia-package"
+          /usr/bin/zip -qry "$RUNNER_TEMP/TralixiaBridge-unsigned.ipa" Payload
+          /usr/bin/unzip -t "$RUNNER_TEMP/TralixiaBridge-unsigned.ipa"
+      - name: Upload unsigned IPA (not installable until signed)
+        uses: actions/upload-artifact@v4
+        with:
+          name: TralixiaBridge-unsigned
+          path: ${{ runner.temp }}/TralixiaBridge-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Save compilation log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tralixia-ios-build-log
+          path: ${{ runner.temp }}/tralixia-ios-build.log
+          if-no-files-found: ignore
