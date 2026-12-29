@@ -49,6 +49,18 @@ public struct BridgePilotAudioReply: Decodable, Sendable {
     public let iaInvocada: Bool
 }
 
+/// V79: one previous fictional turn, held only in memory by the caller.
+public struct BridgePilotPriorTurn: Encodable, Sendable {
+    public let pregunta: String
+    public let respuesta: String
+    public init?(question: String, answer: String) {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let a = answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, q.utf16.count <= 990, !a.isEmpty, a.utf16.count <= 2000 else { return nil }
+        pregunta = q; respuesta = a
+    }
+}
+
 public enum BridgeClientError: Error, LocalizedError, Equatable {
     case invalidConfiguration
     case emptyToken
@@ -180,7 +192,9 @@ public struct BridgeAssistantClient {
 
     /// V74: a single explicitly confirmed in-memory WAV. No continuous or offline upload.
     public func askPilotAudio(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,
-                              wav: Data, consent: Bool, accessToken: String) async throws -> BridgePilotAudioReply {
+                              wav: Data, consent: Bool, accessToken: String,
+                              priorTurn: BridgePilotPriorTurn? = nil, contextConsent: Bool = false) async throws -> BridgePilotAudioReply {
+        guard priorTurn == nil || contextConsent else { throw BridgeClientError.forbidden }
         guard consent, BridgeOpenPilotQuestion.matchesScope(companyID: companyID, orderID: orderID),
               caseID == BridgeOpenPilotQuestion.vivaCase else { throw BridgeClientError.forbidden }
         guard (45...1_920_044).contains(wav.count), wav.prefix(4) == Data("RIFF".utf8) else {
@@ -188,10 +202,16 @@ public struct BridgeAssistantClient {
         }
         let boundary = "Bridge-" + UUID().uuidString
         var body = Data()
-        let fields = [
+        var fields = [
             ("empresa_id", companyID.uuidString.lowercased()), ("ot_id", orderID.uuidString.lowercased()),
             ("caso_id", caseID.uuidString.lowercased()), ("consulta_ficticia", "true"), ("audio_consentido", "true")
         ]
+        if let priorTurn {
+            let encoded = try JSONEncoder().encode(priorTurn)
+            guard let json = String(data: encoded, encoding: .utf8), json.utf16.count <= 12_000 else { throw BridgeClientError.invalidResponse }
+            fields.append(("contexto_consentido", "true"))
+            fields.append(("turno_anterior", json))
+        }
         for (name, value) in fields {
             body.append(Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
         }

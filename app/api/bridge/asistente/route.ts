@@ -27,13 +27,15 @@ export async function POST(request: NextRequest) {
     const multipart = request.headers.get('content-type')?.toLowerCase().startsWith('multipart/form-data;') === true
     let body: { empresa_id: string; ot_id: string; caso_id: string }
     let audio: File | null = null
+    let priorTurn: { pregunta: string; respuesta: string } | undefined
     let query: ReturnType<typeof parsePilotQuery> = null
     if (multipart) {
       const length = Number(request.headers.get('content-length') || 0)
       if (length > 2_000_000) return reply({ error: 'Audio ficticio supera el límite.' }, 413)
       const parsed = await parsePilotAudioForm(await request.formData())
       if (!parsed) return reply({ error: 'Audio ficticio no autorizado o formato no válido.' }, 400)
-      const { audio: recording, ...scope } = parsed
+      const { audio: recording, priorTurn: previous, ...scope } = parsed
+      priorTurn = previous
       audio = recording
       body = scope
     } else {
@@ -100,6 +102,7 @@ export async function POST(request: NextRequest) {
       pregunta, caso: caso.data, eventos: eventos.data, decisiones: [], relaciones: [],
       syntheticPilot: query.abierta,
       voiceBrief: !!audio,
+      priorTurn,
       openAiKey, openAiModel: process.env.OPENAI_MODEL || 'gpt-5.5'
     })
     return reply({ usuario: scope.usuario, empresaId, otId, casoId, respuesta, iaInvocada: true, ...(transcripcion === undefined ? {} : { transcripcion }) })

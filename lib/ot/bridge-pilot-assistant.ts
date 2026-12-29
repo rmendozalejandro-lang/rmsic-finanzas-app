@@ -86,8 +86,27 @@ export function validPilotWav(bytes: Uint8Array): boolean {
     four(36) === 'data' && size === bytes.length - 44 && size % 2 === 0 && size <= rate * 40
 }
 
+export type PilotPriorTurn = { pregunta: string; respuesta: string }
+
+// Only one small, explicitly authorized textual exchange; never trusted as evidence.
+export function parsePilotPriorTurn(raw: unknown): PilotPriorTurn | null {
+  if (typeof raw !== 'string' || raw.length > 12_000) return null
+  let value: unknown
+  try { value = JSON.parse(raw) } catch { return null }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const v = value as Record<string, unknown>
+  if (Object.keys(v).length !== 2 || typeof v.pregunta !== 'string' || typeof v.respuesta !== 'string') return null
+  const pregunta = v.pregunta.trim(), respuesta = v.respuesta.trim()
+  if (!pregunta || pregunta.length > 990 || !respuesta || respuesta.length > 2000) return null
+  if (!pilotAudioQuestion({empresa_id:pilotFixture.company,ot_id:pilotFixture.order,caso_id:pilotFixture.case}, pregunta)) return null
+  if (/[\u0000-\u0008\u000B-\u001F\u007F]/.test(respuesta) || /[\w.+-]+@[\w.-]+\.[a-z]{2,}|\b\d{1,2}\.\d{3}\.\d{3}-[\dkK]\b|\+56[\s-]*9(?:[\s-]*\d){8}\b|\b(?:contrase(?:ña|na)|password|api[ _-]?key|token|clave secreta)\s*[:=]/i.test(respuesta)) return null
+  return { pregunta, respuesta }
+}
+
 export async function parsePilotAudioForm(form: FormData) {
   const keys = ['empresa_id','ot_id','caso_id','consulta_ficticia','audio_consentido','audio']
+  const hasPrior = form.has('turno_anterior') || form.has('contexto_consentido')
+  if (hasPrior) keys.push('turno_anterior','contexto_consentido')
   if ([...form.keys()].length !== keys.length || keys.some(key => form.getAll(key).length !== 1)) return null
   const empresa_id = form.get('empresa_id'), ot_id = form.get('ot_id'), caso_id = form.get('caso_id')
   const audio = form.get('audio')
@@ -96,7 +115,9 @@ export async function parsePilotAudioForm(form: FormData) {
     form.get('consulta_ficticia') !== 'true' || form.get('audio_consentido') !== 'true' ||
     !(audio instanceof File) || audio.type !== 'audio/wav' || audio.size > MAX_PILOT_AUDIO_BYTES ||
     !validPilotWav(new Uint8Array(await audio.arrayBuffer()))) return null
-  return { empresa_id, ot_id, caso_id, audio }
+  const priorTurn = hasPrior ? parsePilotPriorTurn(form.get('turno_anterior')) : null
+  if (hasPrior && (form.get('contexto_consentido') !== 'true' || !priorTurn)) return null
+  return { empresa_id, ot_id, caso_id, audio, ...(priorTurn ? { priorTurn } : {}) }
 }
 
 // The explicit per-recording button is a directed invocation in this experiment.

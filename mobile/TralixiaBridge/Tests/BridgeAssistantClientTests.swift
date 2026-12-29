@@ -315,3 +315,23 @@ extension BridgeAssistantClientTests {
         }
     }
 }
+
+extension BridgeAssistantClientTests {
+    func testV79PriorTurnBoundsAndExplicitConsent() async throws {
+        XCTAssertNil(BridgePilotPriorTurn(question: "", answer: "Respuesta"))
+        XCTAssertNil(BridgePilotPriorTurn(question: String(repeating: "a", count: 991), answer: "Respuesta"))
+        XCTAssertNil(BridgePilotPriorTurn(question: "Pregunta", answer: String(repeating: "a", count: 2001)))
+        let prior = try XCTUnwrap(BridgePilotPriorTurn(question: " ¿Qué medimos? ", answer: " 24 Vdc "))
+        XCTAssertEqual(prior.pregunta, "¿Qué medimos?")
+        XCTAssertEqual(prior.respuesta, "24 Vdc")
+        let client = try BridgeAssistantClient(baseURL: URL(string: "https://mock.invalid")!)
+        do {
+            _ = try await client.askPilotAudio(orderID: BridgeOpenPilotQuestion.order, companyID: BridgeOpenPilotQuestion.company,
+                caseID: BridgeOpenPilotQuestion.vivaCase, userID: AssistantValidationMock.user,
+                wav: Data("RIFF".utf8) + Data(repeating: 0, count: 44), consent: true, accessToken: "mock", priorTurn: prior, contextConsent: false)
+            XCTFail("No debe enviar contexto previo sin autorización.")
+        } catch let error as BridgeClientError {
+            XCTAssertEqual(error, .forbidden)
+        }
+    }
+}
