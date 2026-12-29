@@ -114,7 +114,9 @@ export async function POST(request: NextRequest) {
       // The exact fixture has already been verified: both predefined and open
       // questions use all two events, avoiding a redundant evidence-selection call.
       syntheticPilot: true,
-      voiceBrief: !!audio,
+      // The Bridge text path is also read through the lenses; reuse the
+      // existing oral-response policy without changing the central OT route.
+      voiceBrief: true,
       priorTurn,
       openAiKey, openAiModel: process.env.OPENAI_MODEL || 'gpt-5.5'
     })
