@@ -10,6 +10,10 @@ enum BridgePilotVoiceControl {
     static let responseBudgetSeconds: Double = 35
     static let timeoutMessage = "OT Viva no respondió a tiempo. No se reenviará automáticamente. Puedes iniciar otra consulta."
 
+    static func canManuallyStart(pilotVoiceMode: Bool, phase: Phase, listening: Bool, endingControl: Bool) -> Bool {
+        pilotVoiceMode && phase == .waiting && listening && !endingControl
+    }
+
     static func canManuallyConfirm(pilotVoiceMode: Bool, phase: Phase, pending: Bool, listening: Bool, endingControl: Bool, unexpired: Bool) -> Bool {
         guard pending, unexpired else { return false }
         if !pilotVoiceMode { return phase == .question && !listening }

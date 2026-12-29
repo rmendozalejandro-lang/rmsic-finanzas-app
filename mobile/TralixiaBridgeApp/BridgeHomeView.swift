@@ -228,9 +228,9 @@ struct BridgeHomeView: View {
                                     pilotAppleTranscript = ""
                                     voice.start(continuous: false, pauseMs: pauseMs, adaptive: false, openQuestions: true, pilotAudio: true)
                                 }.disabled(voice.busy || pilotRequest != nil || !authorized)
-                                Text("V76 · Piloto manos libres, iPhone desbloqueado. En privado y sin datos reales: di Nueva consulta, espera el aviso, formula tu pregunta y confirma Enviar consulta o Descartar consulta. Si el ruido impide confirmar, puedes usar el botón de envío. Finalizar conversación detiene el piloto. No se envían los comandos locales.")
+                                Text("V77 · Piloto manos libres, iPhone desbloqueado. En privado y sin datos reales: di Nueva consulta, espera el aviso, formula tu pregunta y confirma Enviar consulta o Descartar consulta. Si el ruido impide confirmar, puedes usar el botón de envío. Finalizar conversación detiene el piloto. No se envían los comandos locales.")
                                     .font(.footnote)
-                                Button("Iniciar piloto manos libres · V76") {
+                                Button("Iniciar piloto manos libres · V77") {
                                     speech.stopSpeaking(at: .immediate)
                                     guard authorized, registered, bluetoothOutput, scenePhase == .active else { return }
                                     lastActivity = Date()
@@ -239,6 +239,12 @@ struct BridgeHomeView: View {
                                     voice.start(continuous: true, pauseMs: pauseMs, adaptive: false, openQuestions: true,
                                                 pilotAudio: true, pilotVoiceConsent: true, pilotAudioHandler: handlePilotAudio)
                                 }.disabled(voice.busy || pilotRequest != nil || !authorized)
+                                if voice.pilotVoiceMode {
+                                    LabeledContent("Diagnóstico local", value: voice.pilotControlStatus)
+                                        .font(.footnote)
+                                    Button("Nueva consulta · manual") { voice.startPilotQuestionManually() }
+                                        .disabled(!voice.canManuallyStartPilotQuestion || !authorized || !registered || !bluetoothOutput || scenePhase != .active)
+                                }
                                 if voice.hasPendingPilotAudio {
                                     Text("Apple: " + (voice.lastCommand.isEmpty ? "Sin texto reconocido" : voice.lastCommand))
                                         .font(.footnote).textSelection(.enabled)
@@ -279,7 +285,7 @@ struct BridgeHomeView: View {
                         LabeledContent("Consulta / procesamiento", value: latencyLabel(timing.processingMs))
                         LabeledContent("Inicio de síntesis", value: latencyLabel(timing.synthesisMs))
                         LabeledContent("Último texto → inicio de voz", value: latencyLabel(timing.responseMs))
-                        Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En V74–V76, último texto → voz incluye la confirmación; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
+                        Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En V74–V77, último texto → voz incluye la confirmación; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
                     }
                     if authorized && voice.dictating { Text("Dictado activo: espera a que termine el aviso hablado antes de comenzar.").font(.footnote) }
                     if authorized && !voice.lastObservation.isEmpty {
@@ -1460,6 +1466,11 @@ final class BridgeVoiceLab: ObservableObject {
     @Published private(set) var hasPendingPilotAudio = false
     private var pendingPilotAudio: Data?
     @Published private(set) var pilotVoiceMode = false
+    @Published private(set) var pilotControlStatus = "Sin comando local"
+    var canManuallyStartPilotQuestion: Bool {
+        BridgePilotVoiceControl.canManuallyStart(pilotVoiceMode: pilotVoiceMode, phase: pilotPhase,
+            listening: listening, endingControl: pilotEndingControl)
+    }
     private var pilotPhase: BridgePilotVoiceControl.Phase = .question
     private var pilotAudioHandler: (@MainActor (Data) async -> String?)?
     private var pilotResponseTimeout: Task<Void, Never>?
@@ -1505,6 +1516,7 @@ final class BridgeVoiceLab: ObservableObject {
         pilotVoiceMode = isPilotAudioTrial && pilotVoiceConsent && pilotAudioHandler != nil
         self.continuous = isPilotAudioTrial ? pilotVoiceMode : continuous
         pilotPhase = pilotVoiceMode ? .waiting : .question
+        pilotControlStatus = "Sin comando local"
         self.pilotAudioHandler = pilotVoiceMode ? pilotAudioHandler : nil
         discardPendingPilotAudio()
         self.commandHandler = commandHandler
@@ -1576,6 +1588,17 @@ final class BridgeVoiceLab: ObservableObject {
             return
         }
         inputName = port.portName
+        if pilotVoiceMode {
+            // Re-prime only the foreground synthetic trial between turns.
+            // Do not carry a possibly stale Bluetooth input tap across TTS.
+            captureGate.set(nil)
+            engine.stop()
+            if tapInstalled {
+                engine.inputNode.removeTap(onBus: 0)
+                tapInstalled = false
+            }
+            engine.reset()
+        }
         let req = SFSpeechAudioBufferRecognitionRequest()
         req.requiresOnDeviceRecognition = true
         req.shouldReportPartialResults = true
@@ -1609,9 +1632,9 @@ final class BridgeVoiceLab: ObservableObject {
         latencyTrace = (dictating || isPilotControlTurn) ? nil : BridgeVoiceLatencyTrace(listeningAt: .now)
         if pilotVoiceMode {
             switch pilotPhase {
-            case .waiting: status = "V76 · listo, di Nueva consulta"
-            case .question: status = "V76 · formula tu pregunta ficticia"
-            case .confirming: status = "V76 · confirma por voz o con el botón"
+            case .waiting: status = "V77 · listo, di Nueva consulta"
+            case .question: status = "V77 · formula tu pregunta ficticia"
+            case .confirming: status = "V77 · confirma por voz o con el botón"
             case .processing: fail("Prueba de audio en procesamiento"); return
             }
         } else {
@@ -1672,12 +1695,20 @@ final class BridgeVoiceLab: ObservableObject {
             if self.dictating && Date() < self.conversationDeadline { self.rotateDictation() }
             else { self.finish() }
         }
+        let monitorInput = pilotVoiceMode
+        let inputCheckDeadline = ContinuousClock.now.advanced(by: .seconds(3))
         routeMonitor = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .milliseconds(250)) } catch { return }
                 guard let self, self.generation == token else { return }
                 if !AVAudioSession.sharedInstance().currentRoute.inputs.contains(where: { $0.uid == port.uid }) {
                     self.fail("Micrófono Bluetooth desconectado")
+                    return
+                }
+                if monitorInput && !self.pilotEndingControl &&
+                    ContinuousClock.now >= inputCheckDeadline && !self.captureGate.hasInputFrames() {
+                    self.pilotControlStatus = "Sin muestras desde el micrófono Bluetooth"
+                    self.fail("Micrófono sin audio. Inicia el piloto nuevamente.")
                     return
                 }
             }
@@ -1831,7 +1862,7 @@ final class BridgeVoiceLab: ObservableObject {
         finishLocalCommand(text)
     }
 
-    /// V75 has two strictly local control turns. End the request on a stable
+    /// The pilot has two strictly local control turns. End the request on a stable
     /// partial and require Apple's final transcript before doing anything.
     private func finishPilotControl() {
         guard isPilotControlTurn else { return }
@@ -1854,6 +1885,7 @@ final class BridgeVoiceLab: ObservableObject {
 
         let phase = pilotPhase
         let decision = BridgePilotVoiceControl.decide(transcript, phase: phase, finalized: pilotControlFinal)
+        pilotControlStatus = decision == .ignore ? (transcript.isEmpty ? "Sin texto final" : "Texto final fuera de los comandos admitidos") : "Comando local reconocido"
         cleanup(keepAudio: true)
         transcript = ""
         switch decision {
@@ -1887,6 +1919,7 @@ final class BridgeVoiceLab: ObservableObject {
         guard isPilotControlTurn else { return }
         let phase = pilotPhase
         let retryStart = phase == .waiting && BridgePilotVoiceControl.command(transcript) == .start
+        pilotControlStatus = transcript.isEmpty ? "Sin texto reconocido" : "Texto parcial sin confirmación final"
         cleanup(keepAudio: true)
         transcript = ""
         if retryStart {
@@ -1911,6 +1944,15 @@ final class BridgeVoiceLab: ObservableObject {
             // Ignore unrelated ambient speech without creating any WAV.
             resumeAfterSilence()
         }
+    }
+
+    func startPilotQuestionManually() {
+        guard canManuallyStartPilotQuestion else { return }
+        cleanup(keepAudio: true)
+        discardPendingPilotAudio()
+        pilotControlStatus = "Inicio solicitado por botón"
+        pilotPhase = .question
+        speakReply("Adelante, formula tu pregunta ficticia.")
     }
 
     private func finishPilotRecording() {
@@ -2219,19 +2261,27 @@ private final class BridgeSpeechTimingDelegate: NSObject, AVSpeechSynthesizerDel
     }
 }
 
-// The real-time tap remains installed across turns. Audio is discarded while
-// the assistant is speaking or processing; only the current ASR request gets buffers.
+// Audio is discarded while the assistant is speaking or processing.
+// Only the current ASR request gets buffers; V77 re-primes its pilot tap per turn.
 private final class BridgeCaptureGate: @unchecked Sendable {
     private let lock = NSLock()
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var pilotRate: Int?
     private var samples: [Int16] = []
     private var invalid = false
+    private var receivedInput = false
+
+    func hasInputFrames() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return receivedInput
+    }
 
     func set(_ value: SFSpeechAudioBufferRecognitionRequest?, pilotRate: Int? = nil) {
         lock.lock()
         defer { lock.unlock() }
         request = value
+        receivedInput = false
         self.pilotRate = pilotRate
         samples.removeAll(keepingCapacity: false)
         invalid = false
@@ -2243,6 +2293,7 @@ private final class BridgeCaptureGate: @unchecked Sendable {
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
         defer { lock.unlock() }
+        if request != nil && buffer.frameLength > 0 { receivedInput = true }
         request?.append(buffer)
         guard let rate = pilotRate, !invalid else { return }
         let count = Int(buffer.frameLength)

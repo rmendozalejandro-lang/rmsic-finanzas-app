@@ -21,6 +21,16 @@ final class BridgePilotVoiceControlTests: XCTestCase {
         XCTAssertEqual(BridgePilotVoiceControl.decide("Galaxia, qué medimos", phase: .waiting, finalized: true), .ignore)
     }
 
+    func testManualStartDoesNotInterruptConfirmationOrProcessing() {
+        XCTAssertTrue(BridgePilotVoiceControl.canManuallyStart(pilotVoiceMode: true, phase: .waiting, listening: true, endingControl: false))
+        for phase in [BridgePilotVoiceControl.Phase.question, .confirming, .processing] {
+            XCTAssertFalse(BridgePilotVoiceControl.canManuallyStart(pilotVoiceMode: true, phase: phase, listening: true, endingControl: false))
+        }
+        XCTAssertFalse(BridgePilotVoiceControl.canManuallyStart(pilotVoiceMode: false, phase: .waiting, listening: true, endingControl: false))
+        XCTAssertFalse(BridgePilotVoiceControl.canManuallyStart(pilotVoiceMode: true, phase: .waiting, listening: false, endingControl: false))
+        XCTAssertFalse(BridgePilotVoiceControl.canManuallyStart(pilotVoiceMode: true, phase: .waiting, listening: true, endingControl: true))
+    }
+
     func testManualFallbackIsOnlyAvailableForAnUnexpiredPendingQuestion() {
         XCTAssertTrue(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: true, phase: .confirming, pending: true, listening: true, endingControl: false, unexpired: true))
         XCTAssertTrue(BridgePilotVoiceControl.canManuallyConfirm(pilotVoiceMode: false, phase: .question, pending: true, listening: false, endingControl: false, unexpired: true))
