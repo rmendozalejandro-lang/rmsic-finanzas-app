@@ -29,6 +29,7 @@ enum BridgeVoicePacing {
 struct BridgeVoiceLatencySnapshot: Equatable, Sendable {
     let firstTextMs: Int?
     let endpointMs: Int?
+    let confirmationMs: Int?
     let processingMs: Int?
     let synthesisMs: Int?
     let responseMs: Int?
@@ -40,6 +41,7 @@ struct BridgeVoiceLatencyTrace {
     var firstTextAt: ContinuousClock.Instant?
     var lastTextAt: ContinuousClock.Instant?
     var endpointAt: ContinuousClock.Instant?
+    var confirmationStartedAt: ContinuousClock.Instant?
     var processingAt: ContinuousClock.Instant?
     var processedAt: ContinuousClock.Instant?
     var requestedAt: ContinuousClock.Instant?
@@ -59,6 +61,7 @@ struct BridgeVoiceLatencyTrace {
     var snapshot: BridgeVoiceLatencySnapshot {
         BridgeVoiceLatencySnapshot(firstTextMs: ms(listeningAt, firstTextAt),
                                    endpointMs: ms(lastTextAt, endpointAt),
+                                   confirmationMs: ms(confirmationStartedAt, processingAt),
                                    processingMs: ms(processingAt, processedAt),
                                    synthesisMs: ms(requestedAt, startedAt),
                                    responseMs: ms(lastTextAt, startedAt))

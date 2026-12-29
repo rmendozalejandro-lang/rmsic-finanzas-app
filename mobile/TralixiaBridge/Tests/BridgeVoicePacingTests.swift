@@ -80,6 +80,25 @@ final class BridgeVoicePacingTests: XCTestCase {
         XCTAssertEqual(measure.responseMs, 1920)
     }
 
+    func testV85MeasuresConfirmationAndTransitionSeparately() {
+        let base = ContinuousClock.now
+        var trace = BridgeVoiceLatencyTrace(listeningAt: base)
+        trace.textChanged(at: base.advanced(by: .milliseconds(1000)))
+        trace.endpointAt = base.advanced(by: .milliseconds(3400))
+        trace.confirmationStartedAt = trace.endpointAt
+        trace.processingAt = base.advanced(by: .milliseconds(9400))
+        trace.processedAt = base.advanced(by: .milliseconds(12400))
+        trace.requestedAt = base.advanced(by: .milliseconds(12400))
+        trace.startedAt = base.advanced(by: .milliseconds(12420))
+        XCTAssertEqual(trace.snapshot.endpointMs, 2400)
+        XCTAssertEqual(trace.snapshot.confirmationMs, 6000)
+        XCTAssertEqual(trace.snapshot.processingMs, 3000)
+        XCTAssertEqual(trace.snapshot.synthesisMs, 20)
+        XCTAssertEqual(trace.snapshot.responseMs, 11420)
+        trace.confirmationStartedAt = nil
+        XCTAssertNil(trace.snapshot.confirmationMs)
+    }
+
     func testUnavailableOrOutOfOrderTimesDoNotInventMeasurements() {
         let base = ContinuousClock.now
         var trace = BridgeVoiceLatencyTrace(listeningAt: base)

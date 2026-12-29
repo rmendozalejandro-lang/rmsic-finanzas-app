@@ -367,10 +367,13 @@ struct BridgeHomeView: View {
             if authorized, let timing = voice.lastLatency {
                 LabeledContent("Escucha → primer texto", value: latencyLabel(timing.firstTextMs))
                 LabeledContent("Pausa de cierre", value: latencyLabel(timing.endpointMs))
+                if let confirmation = timing.confirmationMs {
+                    LabeledContent("Confirmación y transición", value: latencyLabel(confirmation))
+                }
                 LabeledContent("Consulta / procesamiento", value: latencyLabel(timing.processingMs))
                 LabeledContent("Inicio de síntesis", value: latencyLabel(timing.synthesisMs))
                 LabeledContent("Último texto → inicio de voz", value: latencyLabel(timing.responseMs))
-                Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En V74–V78, último texto → voz incluye la confirmación; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
+                Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En los pilotos con confirmación, último texto → voz incluye la lectura, autorización y transición; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
             }
             if authorized && voice.dictating { Text("Dictado activo: espera a que termine el aviso hablado antes de comenzar.").font(.footnote) }
             if authorized && !voice.lastObservation.isEmpty {
@@ -441,9 +444,9 @@ struct BridgeHomeView: View {
                         voice.start(continuous: true, pauseMs: pauseMs, adaptive: false, openQuestions: true,
                                     pilotAudio: true, pilotVoiceConsent: true, pilotHistoryConsent: pilotKeepContext, pilotAudioHandler: handlePilotAudio)
                     }.disabled(voice.busy || pilotRequest != nil || !authorized)
-                    Text("V84 · Piloto de texto manos libres. Activa conversación continua y manos libres con pantalla bloqueada. Di Nueva consulta, pregunta con naturalidad y confirma el texto leído. Solo se envía texto ficticio, nunca audio.")
+                    Text("V85 · Piloto de texto manos libres. Activa conversación continua y manos libres con pantalla bloqueada. Di Nueva consulta, pregunta con naturalidad y confirma el texto leído. Solo se envía texto ficticio, nunca audio. En V85 la pausa natural y los comandos de control son más breves.")
                         .font(.footnote)
-                    Button("Iniciar piloto texto manos libres · V84") {
+                    Button("Iniciar piloto texto manos libres · V85") {
                         speech.stopSpeaking(at: .immediate)
                         guard authorized, registered, bluetoothOutput, scenePhase == .active, handsFree, continuous else { return }
                         lastActivity = Date()
@@ -1832,9 +1835,9 @@ final class BridgeVoiceLab: ObservableObject {
         latencyTrace = (dictating || isPilotControlTurn) ? nil : BridgeVoiceLatencyTrace(listeningAt: .now)
         if pilotVoiceMode {
             switch pilotPhase {
-            case .waiting: status = (isPilotTextTrial ? "V84" : "V79") + " · listo, di Nueva consulta"
-            case .question: status = (isPilotTextTrial ? "V84" : "V79") + " · formula tu pregunta ficticia"
-            case .confirming: status = (isPilotTextTrial ? "V84" : "V79") + " · di Sí, autorizo o Enviar consulta"
+            case .waiting: status = (isPilotTextTrial ? "V85" : "V79") + " · listo, di Nueva consulta"
+            case .question: status = (isPilotTextTrial ? "V85" : "V79") + " · formula tu pregunta ficticia"
+            case .confirming: status = (isPilotTextTrial ? "V85" : "V79") + " · di Sí, autorizo o Enviar consulta"
             case .processing: fail("Consulta ficticia en procesamiento"); return
             }
         } else {
@@ -1923,7 +1926,9 @@ final class BridgeVoiceLab: ObservableObject {
         guard !pilotEndingControl else { return }
         endpointTimer?.cancel()
         guard !transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        let delay = BridgeVoicePacing.endpointMilliseconds(text: transcript, dictating: dictating, adaptive: adaptivePacing, manual: pauseMs, openQuestions: openQuestions)
+        let delay = isPilotTextTrial
+            ? BridgePilotVoiceControl.textEndpointMilliseconds(text: transcript, phase: pilotPhase, manual: pauseMs)
+            : BridgeVoicePacing.endpointMilliseconds(text: transcript, dictating: dictating, adaptive: adaptivePacing, manual: pauseMs, openQuestions: openQuestions)
         endpointTimer = Task { [weak self] in
             guard let self else { return }
             do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
@@ -2092,7 +2097,7 @@ final class BridgeVoiceLab: ObservableObject {
         case .start:
             discardPendingPilotQuestion()
             pilotPhase = .question
-            speakReply("Adelante, formula tu pregunta ficticia.")
+            speakReply(isPilotTextTrial ? "Pregunta ahora." : "Adelante, formula tu pregunta ficticia.")
         case .send:
             guard phase == .confirming,
                   hasPendingPilotQuestion, Date() < pilotPendingDeadline else {
@@ -2141,7 +2146,7 @@ final class BridgeVoiceLab: ObservableObject {
                 return
             }
             // No upload from an incomplete, ambiguous or failed recognition.
-            speakReply("No confirmé el envío. Di Sí, autorizo, Enviar consulta o Descartar consulta.")
+            speakReply(isPilotTextTrial ? "Repite enviar consulta o descartar consulta." : "No confirmé el envío. Di Sí, autorizo, Enviar consulta o Descartar consulta.")
         } else {
             // Ignore unrelated ambient speech without creating any WAV.
             resumeAfterSilence()
@@ -2154,7 +2159,7 @@ final class BridgeVoiceLab: ObservableObject {
         discardPendingPilotQuestion()
         pilotControlStatus = "Inicio solicitado por botón"
         pilotPhase = .question
-        speakReply("Adelante, formula tu pregunta ficticia.")
+        speakReply(isPilotTextTrial ? "Pregunta ahora." : "Adelante, formula tu pregunta ficticia.")
     }
 
     private func finishPilotRecording() {
@@ -2186,6 +2191,7 @@ final class BridgeVoiceLab: ObservableObject {
     private func stagePilotQuestion(trace: BridgeVoiceLatencyTrace?) {
         latencyTrace = trace
         pilotQuestionTrace = trace
+        if isPilotTextTrial { pilotQuestionTrace?.confirmationStartedAt = trace?.endpointAt }
         hasPendingPilotQuestion = true
         let id = UUID()
         pilotPendingID = id
@@ -2201,7 +2207,11 @@ final class BridgeVoiceLab: ObservableObject {
             // The question trace is preserved separately; the spoken preview
             // is not counted as the AI's answer. Do not open the mic during TTS.
             latencyTrace = nil
-            speakReply("Reconocí: " + lastCommand + (pilotHistoryConsent ? ". Se incluirá el último intercambio ficticio si existe." : "") + ". Para enviar, di Sí, autorizo o Enviar consulta. Para cancelar, di Descartar consulta.")
+            if isPilotTextTrial {
+                speakReply(BridgePilotVoiceControl.textConfirmationPrompt(question: lastCommand, includeContext: pilotHistoryConsent))
+            } else {
+                speakReply("Reconocí: " + lastCommand + (pilotHistoryConsent ? ". Se incluirá el último intercambio ficticio si existe." : "") + ". Para enviar, di Sí, autorizo o Enviar consulta. Para cancelar, di Descartar consulta.")
+            }
         } else {
             status = "Pregunta capturada · revisa y confirma el envío"
         }
@@ -2359,7 +2369,11 @@ final class BridgeVoiceLab: ObservableObject {
             }
             let utterance = AVSpeechUtterance(string: reply)
             utterance.voice = AVSpeechSynthesisVoice(language: "es-CL")
-            if isPilotAudioTrial || isPilotTextTrial { utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.90 }
+            // Keep technical answers at the validated pace. Local V85 prompts
+            // use the standard speaking rate; full readback is still required.
+            if isPilotAudioTrial || (isPilotTextTrial && latencyTrace != nil) {
+                utterance.rate = AVSpeechUtteranceDefaultSpeechRate * 0.90
+            }
             busy = true
             if latencyTrace != nil {
                 latencyTrace?.requestedAt = .now

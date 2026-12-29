@@ -66,6 +66,31 @@ final class BridgePilotVoiceControlTests: XCTestCase {
         XCTAssertEqual(BridgePilotVoiceControl.responseBudgetSeconds, 35)
     }
 
+    func testV85TextPacingIsLocalAndRequiresFinalConsent() {
+        XCTAssertEqual(BridgePilotVoiceControl.textEndpointMilliseconds(text: "Nueva consulta", phase: .waiting, manual: 3500), 1200)
+        XCTAssertEqual(BridgePilotVoiceControl.textEndpointMilliseconds(text: "Sí, autorizo", phase: .confirming, manual: 3500), 1800)
+        XCTAssertEqual(BridgePilotVoiceControl.textEndpointMilliseconds(text: "Enviar consulta", phase: .confirming, manual: 3500), 1800)
+        XCTAssertEqual(BridgePilotVoiceControl.textEndpointMilliseconds(text: "Enviar consulta", phase: .waiting, manual: 3500), 3500)
+        XCTAssertEqual(BridgePilotVoiceControl.textEndpointMilliseconds(text: "No enviar consulta", phase: .confirming, manual: 3500), 3500)
+        XCTAssertEqual(BridgePilotVoiceControl.textEndpointMilliseconds(text: "Sí", phase: .confirming, manual: 3500), 3500)
+        XCTAssertEqual(BridgePilotVoiceControl.textEndpointMilliseconds(text: "¿Qué otra medición?", phase: .question, manual: 3500), 2400)
+        XCTAssertEqual(BridgePilotVoiceControl.textEndpointMilliseconds(text: "¿Qué otra medición?", phase: .question, manual: 6000), 6000)
+        XCTAssertEqual(BridgePilotVoiceControl.decide("Enviar consulta", phase: .confirming, finalized: false), .ignore)
+        XCTAssertEqual(BridgePilotVoiceControl.decide("Enviar consulta", phase: .confirming, finalized: true), .send)
+    }
+
+    func testV85ConfirmationReadsExactQuestionAndDisclosesPriorContext() {
+        let question = "¿Qué otra medición realizarías si los 24 Vdc están correctos?"
+        let withContext = BridgePilotVoiceControl.textConfirmationPrompt(question: question, includeContext: true)
+        XCTAssertTrue(withContext.contains(question))
+        XCTAssertTrue(withContext.contains("intercambio anterior"))
+        XCTAssertTrue(withContext.contains("enviar consulta"))
+        XCTAssertTrue(withContext.contains("descartar consulta"))
+        let withoutContext = BridgePilotVoiceControl.textConfirmationPrompt(question: question, includeContext: false)
+        XCTAssertTrue(withoutContext.contains(question))
+        XCTAssertFalse(withoutContext.contains("intercambio anterior"))
+    }
+
     func testDiscardAndStopDoNotAuthorizeUpload() {
         XCTAssertEqual(BridgePilotVoiceControl.decide("Descartar consulta.", phase: .confirming, finalized: true), .discard)
         XCTAssertEqual(BridgePilotVoiceControl.decide("Finalizar conversación", phase: .confirming, finalized: true), .stop)
