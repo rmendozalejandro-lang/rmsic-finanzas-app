@@ -24,6 +24,9 @@ struct BridgeHomeView: View {
     @State private var authenticationContext: LAContext? = nil
     @State private var securityStatus = "Bloqueado"
     @State private var authenticating = false
+    // Volatile, short-lived retention only for the isolated foreground audio trial.
+    @State private var pilotResumeUntil: Date?
+    @State private var pilotInterruptionConfirmed = false
 
     @State private var pilotEmail = "piloto@tralixia.example"
     @State private var pilotPassword = ""
@@ -53,7 +56,7 @@ struct BridgeHomeView: View {
     @State private var observationReader: BridgeObservationReader?
 
     private var authorized: Bool {
-        guard let expiry = authorizationUntil else { return false }
+        guard pilotResumeUntil == nil, let expiry = authorizationUntil else { return false }
         return Date() < expiry && Date().timeIntervalSince(lastActivity) < 1800
     }
 
@@ -109,12 +112,15 @@ struct BridgeHomeView: View {
                 }
                 Section("Seguridad del piloto") {
                     LabeledContent("Acceso local", value: securityStatus)
+                    if pilotResumeUntil != nil {
+                        Text("Escucha detenida. La sesión piloto permanece bloqueada temporalmente. Autoriza con Face ID para revalidar la OT; después inicia el piloto nuevamente.").font(.footnote)
+                    }
                     if !interruptedStatus.isEmpty { Text(interruptedStatus).font(.footnote) }
                     Button(authenticating ? "Verificando identidad..." : "Autorizar con Face ID") {
                         Task { await authenticate() }
                     }.disabled(authenticating || authorized || !registered || !bluetoothOutput)
                     Button("Bloquear acceso", role: .destructive) { lockAccess() }
-                        .disabled(!authorized && !authenticating)
+                        .disabled(!authorized && !authenticating && pilotResumeUntil == nil)
                     Text("La biometría protege esta prueba local. Todavía no inicia sesión en Tralixia. Se requiere salida Bluetooth activa.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -228,9 +234,9 @@ struct BridgeHomeView: View {
                                     pilotAppleTranscript = ""
                                     voice.start(continuous: false, pauseMs: pauseMs, adaptive: false, openQuestions: true, pilotAudio: true)
                                 }.disabled(voice.busy || pilotRequest != nil || !authorized)
-                                Text("V77 · Piloto manos libres, iPhone desbloqueado. En privado y sin datos reales: di Nueva consulta, espera el aviso, formula tu pregunta y confirma Enviar consulta o Descartar consulta. Si el ruido impide confirmar, puedes usar el botón de envío. Finalizar conversación detiene el piloto. No se envían los comandos locales.")
+                                Text("V78 · Piloto manos libres, iPhone desbloqueado. En privado y sin datos reales: di Nueva consulta, espera el aviso, formula tu pregunta y confirma Sí, autorizo o Enviar consulta; para cancelar, di Descartar consulta. Si el ruido impide confirmar, puedes usar el botón de envío. Finalizar conversación detiene el piloto. No se envían los comandos locales.")
                                     .font(.footnote)
-                                Button("Iniciar piloto manos libres · V77") {
+                                Button("Iniciar piloto manos libres · V78") {
                                     speech.stopSpeaking(at: .immediate)
                                     guard authorized, registered, bluetoothOutput, scenePhase == .active else { return }
                                     lastActivity = Date()
@@ -285,7 +291,7 @@ struct BridgeHomeView: View {
                         LabeledContent("Consulta / procesamiento", value: latencyLabel(timing.processingMs))
                         LabeledContent("Inicio de síntesis", value: latencyLabel(timing.synthesisMs))
                         LabeledContent("Último texto → inicio de voz", value: latencyLabel(timing.responseMs))
-                        Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En V74–V77, último texto → voz incluye la confirmación; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
+                        Text("Medición local de la última respuesta; el primer indicador incluye el tiempo antes de hablar. En V74–V78, último texto → voz incluye la confirmación; consulta/procesamiento empieza después de confirmar. No mide el retardo acústico Bluetooth.").font(.footnote).foregroundStyle(.secondary)
                     }
                     if authorized && voice.dictating { Text("Dictado activo: espera a que termine el aviso hablado antes de comenzar.").font(.footnote) }
                     if authorized && !voice.lastObservation.isEmpty {
@@ -343,27 +349,41 @@ struct BridgeHomeView: View {
             }
             .navigationTitle("Tralixia Bridge")
             .onChange(of: scenePhase) { _, phase in
-                if phase != .active && voice.isPilotAudioTrial { voice.cancel(); pilotCloudTranscript = ""; pilotAppleTranscript = "" }
-                if phase == .background && !mayContinueInBackground { lockAccess() }
-                if phase == .active && authorizationUntil != nil && (!authorized || !registered || !bluetoothOutput) { lockAccess() }
+                if phase != .active && voice.isPilotAudioTrial {
+                    suspendPilotAudioForInterruption(confirmed: false)
+                }
+                if phase == .background && !mayContinueInBackground {
+                    // Only an actual audio interruption may retain the blocked
+                    // session across backgrounding, never ordinary app switching.
+                    if pilotResumeUntil == nil || !pilotInterruptionConfirmed || authenticating { lockAccess() }
+                }
+                if phase == .active {
+                    if let deadline = pilotResumeUntil {
+                        if Date() >= deadline || !registered { lockAccess() }
+                    } else if authorizationUntil != nil && (!authorized || !registered || !bluetoothOutput) {
+                        lockAccess()
+                    }
+                }
             }
             .onDisappear { lockAccess() }
             .onChange(of: pilotCompanyID) { _, _ in observationReader = nil; openPilotQuestions = false; pilotCloudTranscript = ""; pilotAppleTranscript = ""; if voice.isPilotAudioTrial { voice.cancel() } }
             .onChange(of: pilotOrderID) { _, _ in observationReader = nil; openPilotQuestions = false; pilotCloudTranscript = ""; pilotAppleTranscript = ""; if voice.isPilotAudioTrial { voice.cancel() } }
             .onChange(of: pilotToken) { _, _ in openPilotQuestions = false; pilotCloudTranscript = ""; pilotAppleTranscript = ""; if voice.isPilotAudioTrial { voice.cancel() } }
             .onChange(of: voice.busy) { _, busy in
-                if !busy && scenePhase == .background { lockAccess() }
+                if !busy && scenePhase == .background && (pilotResumeUntil == nil || !pilotInterruptionConfirmed) { lockAccess() }
             }
             .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { notification in
                 guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                       AVAudioSession.InterruptionType(rawValue: raw) == .began else { return }
-                if voice.busy { lockAccess() }
+                if voice.isPilotAudioTrial || pilotResumeUntil != nil {
+                    suspendPilotAudioForInterruption(confirmed: true)
+                } else if voice.busy { lockAccess() }
             }
             .onChange(of: voice.transcript) { _, _ in
                 if authorized && voice.busy { lastActivity = Date() }
             }
             .onChange(of: voice.status) { _, status in
-                if status.contains("desconectad") { lockAccess() }
+                if status.contains("desconectad") && pilotResumeUntil == nil { lockAccess() }
             }
             .task {
                 guard !observingRegistration else { return }
@@ -388,7 +408,9 @@ struct BridgeHomeView: View {
                     let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
                     audioRoute = outputs.isEmpty ? "Sin ruta informada" : outputs.map { $0.portName }.joined(separator: ", ")
                     bluetoothOutput = outputs.contains { [.bluetoothA2DP, .bluetoothHFP, .bluetoothLE].contains($0.portType) }
-                    if (authorizationUntil != nil && !authorized) || (!bluetoothOutput && (authorized || authenticating)) {
+                    if let deadline = pilotResumeUntil {
+                        if Date() >= deadline || !registered || (authenticating && !bluetoothOutput) { lockAccess() }
+                    } else if (authorizationUntil != nil && !authorized) || (!bluetoothOutput && (authorized || authenticating)) {
                         lockAccess()
                     }
                     do { try await Task.sleep(for: .seconds(1)) } catch { break }
@@ -427,7 +449,43 @@ struct BridgeHomeView: View {
     }
 
     @MainActor
+    private func suspendPilotAudioForInterruption(confirmed: Bool) {
+        if let deadline = pilotResumeUntil {
+            guard Date() < deadline else { lockAccess(); return }
+            if confirmed { pilotInterruptionConfirmed = true }
+            return
+        }
+        guard voice.isPilotAudioTrial, authorized, registered, !pilotToken.isEmpty,
+              pilotUserID != nil, !offlineLocalMode, !syncNeedsLogin, pilotRequest == nil,
+              !observationSendBusy, observationBinding == nil || observationSubmitted,
+              BridgeOpenPilotQuestion.matchesScope(companyID: pilotCompanyID, orderID: pilotOrderID),
+              let expiry = authorizationUntil,
+              let deadline = BridgePilotVoiceControl.resumeDeadline(now: Date(), authorizationExpiry: expiry, lastActivity: lastActivity)
+        else { lockAccess(); return }
+
+        // Block all authenticated operations immediately and invalidate work
+        // already in flight. Do not retain any WAV, consent or response text.
+        pilotResumeUntil = deadline
+        pilotInterruptionConfirmed = confirmed
+        authorizationUntil = nil
+        pilotGeneration = UUID()
+        openPilotQuestions = false
+        handsFree = false
+        pilotCloudTranscript = ""
+        pilotAppleTranscript = ""
+        photoPreview = nil
+        observationReader = nil
+        voice.cancel()
+        voice.clearInterruptedPilotQuestion()
+        speech.stopSpeaking(at: .immediate)
+        securityStatus = "Interrumpido · requiere Face ID"
+        pilotStatus = "OT seleccionada retenida temporalmente, sin escucha."
+    }
+
+    @MainActor
     private func lockAccess() {
+        pilotResumeUntil = nil
+        pilotInterruptionConfirmed = false
         handsFree = false
         clearPilotContext()
         authenticationContext?.invalidate()
@@ -1416,9 +1474,67 @@ struct BridgeHomeView: View {
             securityStatus = "Identidad no verificada"
             return
         }
+        if pilotResumeUntil != nil {
+            await revalidateInterruptedPilot()
+            return
+        }
         lastActivity = Date()
         authorizationUntil = Date().addingTimeInterval(14400)
         securityStatus = "Autorizado por Face ID"
+    }
+
+    @MainActor
+    private func revalidateInterruptedPilot() async {
+        // Face ID may return just before SwiftUI reports .active.
+        authenticating = true
+        let initialGeneration = pilotGeneration
+        for _ in 0..<8 {
+            if scenePhase == .active { break }
+            guard pilotGeneration == initialGeneration, pilotResumeUntil != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { lockAccess(); return }
+        }
+        guard pilotGeneration == initialGeneration else { return }
+        guard let deadline = pilotResumeUntil, Date() < deadline, scenePhase == .active,
+              let company = pilotCompanyID, let order = pilotOrderID, let user = pilotUserID,
+              BridgeOpenPilotQuestion.matchesScope(companyID: company, orderID: order),
+              !pilotToken.isEmpty, registered, bluetoothOutput, let url = pilotObservationURL else {
+            lockAccess()
+            return
+        }
+        let generation = pilotGeneration
+        let token = pilotToken
+        authenticating = true
+        securityStatus = "Revalidando sesión piloto"
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForResource = 20
+        configuration.waitsForConnectivity = false
+        let session = URLSession(configuration: configuration, delegate: PilotNoRedirect(), delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+        do {
+            let client = try BridgeAssistantClient(baseURL: url, session: session)
+            let result = try await client.validatePilotContext(orderID: order, companyID: company, userID: user, accessToken: token)
+            guard !Task.isCancelled, pilotGeneration == generation, pilotResumeUntil == deadline,
+                  Date() < deadline, registered, bluetoothOutput, scenePhase == .active,
+                  pilotToken == token, pilotCompanyID == company, pilotOrderID == order, pilotUserID == user,
+                  result.casoId == BridgeOpenPilotQuestion.vivaCase else {
+                if pilotGeneration == generation { lockAccess() }
+                return
+            }
+            // Face ID was successful and the same server-authorized case is
+            // still valid. Do not resume capture or prior consent automatically.
+            pilotResumeUntil = nil
+            pilotInterruptionConfirmed = false
+            authenticating = false
+            lastActivity = Date()
+            authorizationUntil = Date().addingTimeInterval(14400)
+            securityStatus = "Autorizado por Face ID"
+            pilotStatus = "Sesión recuperada. Activa consultas abiertas e inicia el piloto."
+        } catch {
+            if pilotGeneration == generation {
+                lockAccess()
+                securityStatus = "Sesión no recuperada. Autoriza e inicia sesión nuevamente."
+            }
+        }
     }
 
     @MainActor
@@ -1604,7 +1720,7 @@ final class BridgeVoiceLab: ObservableObject {
         req.shouldReportPartialResults = true
         req.contextualStrings = ["Tralixia", "RMSIC", "OT Viva", "Mespack", "Finalizar conversación", "Iniciar observación técnica", "Finalizar observación", "Confirmar observación", "Descartar observación", "Orden de trabajo", "Contexto técnico", "Antecedentes", "Rodamiento", "Acople"]
         if isPilotControlTurn {
-            req.contextualStrings = ["Nueva consulta", "Enviar consulta", "Descartar consulta", "Finalizar conversación"]
+            req.contextualStrings = ["Nueva consulta", "Enviar consulta", "Sí, autorizo", "Sí, envía la consulta", "No autorizo", "Descartar consulta", "Finalizar conversación"]
         }
         pilotControlFinal = false
         pilotEndingControl = false
@@ -1632,9 +1748,9 @@ final class BridgeVoiceLab: ObservableObject {
         latencyTrace = (dictating || isPilotControlTurn) ? nil : BridgeVoiceLatencyTrace(listeningAt: .now)
         if pilotVoiceMode {
             switch pilotPhase {
-            case .waiting: status = "V77 · listo, di Nueva consulta"
-            case .question: status = "V77 · formula tu pregunta ficticia"
-            case .confirming: status = "V77 · confirma por voz o con el botón"
+            case .waiting: status = "V78 · listo, di Nueva consulta"
+            case .question: status = "V78 · formula tu pregunta ficticia"
+            case .confirming: status = "V78 · di Sí, autorizo o Enviar consulta"
             case .processing: fail("Prueba de audio en procesamiento"); return
             }
         } else {
@@ -1939,7 +2055,7 @@ final class BridgeVoiceLab: ObservableObject {
                 return
             }
             // No upload from an incomplete, ambiguous or failed recognition.
-            speakReply("No confirmé el envío. Puedes repetir la autorización o descartar.")
+            speakReply("No confirmé el envío. Di Sí, autorizo, Enviar consulta o Descartar consulta.")
         } else {
             // Ignore unrelated ambient speech without creating any WAV.
             resumeAfterSilence()
@@ -1995,7 +2111,7 @@ final class BridgeVoiceLab: ObservableObject {
             // The question trace is preserved separately; the spoken preview
             // is not counted as the AI's answer. Do not open the mic during TTS.
             latencyTrace = nil
-            speakReply("Reconocí: " + lastCommand + ". ¿Autorizas el envío de esta pregunta ficticia?")
+            speakReply("Reconocí: " + lastCommand + ". Para enviar, di Sí, autorizo o Enviar consulta. Para cancelar, di Descartar consulta.")
         } else {
             status = "Pregunta capturada · revisa y confirma el envío"
         }
@@ -2160,6 +2276,14 @@ final class BridgeVoiceLab: ObservableObject {
         dictationPartial = ""
         observationParts = []
         rawObservationParts = []
+    }
+
+    func clearInterruptedPilotQuestion() {
+        lastCommand = ""
+        transcript = ""
+        reply = ""
+        lastLatency = nil
+        pilotControlStatus = "Interrumpido"
     }
 
     func clearPilotObservation() {

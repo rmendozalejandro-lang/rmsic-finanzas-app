@@ -21,6 +21,28 @@ final class BridgePilotVoiceControlTests: XCTestCase {
         XCTAssertEqual(BridgePilotVoiceControl.decide("Galaxia, qué medimos", phase: .waiting, finalized: true), .ignore)
     }
 
+    func testExplicitNaturalConsentRequiresFinalAndConfirmationPhase() {
+        for command in ["Sí, autorizo", "Si autorizo", "Sí, envía la consulta", "Sí envía la consulta"] {
+            XCTAssertEqual(BridgePilotVoiceControl.decide(command, phase: .confirming, finalized: true), .send)
+            XCTAssertEqual(BridgePilotVoiceControl.decide(command, phase: .confirming, finalized: false), .ignore)
+            XCTAssertEqual(BridgePilotVoiceControl.decide(command, phase: .waiting, finalized: true), .ignore)
+        }
+        for command in ["sí", "sí, no autorizo", "no, sí autorizo", "sí autorizo no", "dije sí autorizo"] {
+            XCTAssertEqual(BridgePilotVoiceControl.decide(command, phase: .confirming, finalized: true), .ignore)
+        }
+        XCTAssertEqual(BridgePilotVoiceControl.decide("No autorizo", phase: .confirming, finalized: true), .discard)
+        XCTAssertEqual(BridgePilotVoiceControl.decide("Cancelar consulta", phase: .confirming, finalized: true), .discard)
+    }
+
+    func testResumeDeadlineIsBoundedAndDoesNotExtendExistingAuthorization() {
+        let now = Date(timeIntervalSince1970: 10000)
+        XCTAssertEqual(BridgePilotVoiceControl.resumeDeadline(now: now, authorizationExpiry: now.addingTimeInterval(1000), lastActivity: now), now.addingTimeInterval(120))
+        XCTAssertEqual(BridgePilotVoiceControl.resumeDeadline(now: now, authorizationExpiry: now.addingTimeInterval(10), lastActivity: now), now.addingTimeInterval(10))
+        XCTAssertEqual(BridgePilotVoiceControl.resumeDeadline(now: now, authorizationExpiry: now.addingTimeInterval(1000), lastActivity: now.addingTimeInterval(-1790)), now.addingTimeInterval(10))
+        XCTAssertNil(BridgePilotVoiceControl.resumeDeadline(now: now, authorizationExpiry: now, lastActivity: now))
+        XCTAssertNil(BridgePilotVoiceControl.resumeDeadline(now: now, authorizationExpiry: now.addingTimeInterval(1000), lastActivity: now.addingTimeInterval(-1800)))
+    }
+
     func testManualStartDoesNotInterruptConfirmationOrProcessing() {
         XCTAssertTrue(BridgePilotVoiceControl.canManuallyStart(pilotVoiceMode: true, phase: .waiting, listening: true, endingControl: false))
         for phase in [BridgePilotVoiceControl.Phase.question, .confirming, .processing] {

@@ -10,6 +10,12 @@ enum BridgePilotVoiceControl {
     static let responseBudgetSeconds: Double = 35
     static let timeoutMessage = "OT Viva no respondió a tiempo. No se reenviará automáticamente. Puedes iniciar otra consulta."
 
+    /// Retain only a short in-memory blocked session, never extend the old local authorization.
+    static func resumeDeadline(now: Date, authorizationExpiry: Date, lastActivity: Date) -> Date? {
+        let deadline = min(now.addingTimeInterval(120), min(authorizationExpiry, lastActivity.addingTimeInterval(1800)))
+        return deadline > now ? deadline : nil
+    }
+
     static func canManuallyStart(pilotVoiceMode: Bool, phase: Phase, listening: Bool, endingControl: Bool) -> Bool {
         pilotVoiceMode && phase == .waiting && listening && !endingControl
     }
@@ -27,8 +33,8 @@ enum BridgePilotVoiceControl {
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
         switch text {
         case "nueva consulta": return .start
-        case "enviar consulta": return .send
-        case "descartar consulta": return .discard
+        case "enviar consulta", "si autorizo", "si, autorizo", "si envia la consulta", "si, envia la consulta": return .send
+        case "descartar consulta", "cancelar consulta", "no autorizo", "no, cancelar": return .discard
         case "finalizar conversacion": return .stop
         default: return nil
         }
