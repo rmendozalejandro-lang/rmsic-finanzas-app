@@ -101,7 +101,9 @@ export async function POST(request: NextRequest) {
       ot: { id: otId, empresa_id: empresaId, folio: 71, titulo: pilotFixture.title,
         descripcion_solicitud: 'Ejercicio sintético sin equipos ni clientes reales.' },
       pregunta, caso: caso.data, eventos: eventos.data, decisiones: [], relaciones: [],
-      syntheticPilot: query.abierta,
+      // The exact fixture has already been verified: both predefined and open
+      // questions use all two events, avoiding a redundant evidence-selection call.
+      syntheticPilot: true,
       voiceBrief: !!audio,
       priorTurn,
       openAiKey, openAiModel: process.env.OPENAI_MODEL || 'gpt-5.5'
