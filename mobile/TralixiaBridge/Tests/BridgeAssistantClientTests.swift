@@ -266,14 +266,21 @@ private final class OpenPilotReplyMock: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         guard let url = request.url, url.host == "mock.invalid", url.path == "/api/bridge/asistente",
-              request.httpMethod == "POST", request.value(forHTTPHeaderField: "Authorization") == "Bearer open-ok",
+              request.httpMethod == "POST", ["Bearer open-ok", "Bearer text-ok"].contains(request.value(forHTTPHeaderField: "Authorization") ?? ""),
               request.value(forHTTPHeaderField: "Content-Type") == "application/json" else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL)); return
         }
         // URLProtocol may omit body on some platforms. Inspect it when present.
         if let data = request.httpBody {
             let body = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
-            XCTAssertEqual(body["pregunta"] as? String, Self.question)
+            if request.value(forHTTPHeaderField: "Authorization") == "Bearer text-ok" {
+                XCTAssertEqual(body["pregunta"] as? String, "¿Deberíamos realizar otro tipo de medición?")
+                XCTAssertEqual(body["texto_consentido"] as? Bool, true)
+                XCTAssertNil(body["audio"])
+                XCTAssertNil(body["turno_anterior"])
+            } else {
+                XCTAssertEqual(body["pregunta"] as? String, Self.question)
+            }
             XCTAssertEqual(body["consulta_ficticia"] as? Bool, true)
             XCTAssertNil(body["intencion"])
         }
@@ -332,6 +339,33 @@ extension BridgeAssistantClientTests {
             XCTFail("No debe enviar contexto previo sin autorización.")
         } catch let error as BridgeClientError {
             XCTAssertEqual(error, .forbidden)
+        }
+    }
+}
+
+extension BridgeAssistantClientTests {
+    func testV84ConfirmedNaturalTextAndExplicitConsent() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [OpenPilotReplyMock.self]
+        let client = try BridgeAssistantClient(baseURL: URL(string: "https://mock.invalid")!, session: URLSession(configuration: config))
+        let company = BridgeOpenPilotQuestion.company, order = BridgeOpenPilotQuestion.order, viva = BridgeOpenPilotQuestion.vivaCase
+        let user = AssistantValidationMock.user, q = "¿Deberíamos realizar otro tipo de medición?"
+        let answer = try await client.askPilotConfirmedText(orderID: order, companyID: company, caseID: viva, userID: user,
+            question: q, consent: true, accessToken: "text-ok")
+        XCTAssertEqual(answer.respuesta, "Respuesta de ejercicio")
+        let prior = BridgePilotPriorTurn(question: "¿Qué medimos?", answer: "24 Vdc")
+        for (c, o, v, question, consent, context) in [
+            (company, order, viva, q, false, false), (UUID(), order, viva, q, true, false),
+            (company, UUID(), viva, q, true, false), (company, order, UUID(), q, true, false),
+            (company, order, viva, "Enviar consulta", true, false),
+            (company, order, viva, "Tralixia, guardar observación", true, false),
+            (company, order, viva, q, true, true)
+        ] {
+            do {
+                _ = try await client.askPilotConfirmedText(orderID: o, companyID: c, caseID: v, userID: user,
+                    question: question, consent: consent, accessToken: "must-not-send", priorTurn: context ? prior : nil, contextConsent: false)
+                XCTFail("No debe realizar una solicitud")
+            } catch let error as BridgeClientError { XCTAssertEqual(error, .forbidden) }
         }
     }
 }

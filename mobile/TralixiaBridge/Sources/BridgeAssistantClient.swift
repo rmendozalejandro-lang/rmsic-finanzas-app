@@ -190,6 +190,37 @@ public struct BridgeAssistantClient {
                                     body: body, accessToken: accessToken)
     }
 
+    /// V84: only the confirmed local transcript, never an audio recording.
+    public func askPilotConfirmedText(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,
+                                      question: String, consent: Bool, accessToken: String,
+                                      priorTurn: BridgePilotPriorTurn? = nil, contextConsent: Bool = false) async throws -> BridgePilotReply {
+        guard consent, priorTurn == nil || contextConsent,
+              BridgeOpenPilotQuestion.matchesScope(companyID: companyID, orderID: orderID),
+              caseID == BridgeOpenPilotQuestion.vivaCase else { throw BridgeClientError.forbidden }
+        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw BridgeClientError.emptyQuestion }
+        guard text.utf16.count <= 990 else { throw BridgeClientError.pilotQuestionTooLong }
+        let directed = BridgeOpenPilotQuestion.invoked(text) ? text : "Tralixia, " + text
+        guard BridgePilotVoiceControl.command(text) == nil,
+              BridgePilotVoiceControl.command(BridgeOpenPilotQuestion.commandWords(directed).joined(separator: " ")) == nil,
+              BridgeOpenPilotQuestion.candidate(directed, enabled: true, dictating: false,
+                  companyID: companyID, orderID: orderID) != nil else { throw BridgeClientError.forbidden }
+        var fields: [String: Any] = [
+            "empresa_id": companyID.uuidString.lowercased(), "ot_id": orderID.uuidString.lowercased(),
+            "caso_id": caseID.uuidString.lowercased(), "consulta_ficticia": true,
+            "texto_consentido": true, "pregunta": text
+        ]
+        if let priorTurn {
+            let encoded = try JSONEncoder().encode(priorTurn)
+            guard let json = String(data: encoded, encoding: .utf8), json.utf16.count <= 12_000 else { throw BridgeClientError.invalidResponse }
+            fields["contexto_consentido"] = true
+            fields["turno_anterior"] = json
+        }
+        let body = try JSONSerialization.data(withJSONObject: fields)
+        return try await pilotReply(orderID: orderID, companyID: companyID, caseID: caseID, userID: userID,
+                                    body: body, accessToken: accessToken)
+    }
+
     /// V74: a single explicitly confirmed in-memory WAV. No continuous or offline upload.
     public func askPilotAudio(orderID: UUID, companyID: UUID, caseID: UUID, userID: UUID,
                               wav: Data, consent: Bool, accessToken: String,

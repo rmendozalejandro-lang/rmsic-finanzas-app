@@ -3,7 +3,7 @@ import { createClient } from '@supabase/supabase-js'
 import { GET as verifyContext } from '../context/route'
 import { loadVivaAssistantCaseData, validateVivaAssistantCaseData } from '@/lib/ot/viva-assistant-context'
 import { generateVivaAssistantReply } from '@/lib/ot/viva-assistant-engine'
-import { pilotDailyQuota, pilotFixture, parsePilotQuery, matchesPilotFixture, isSyntheticEvidence, parsePilotAudioForm, pilotAudioQuestion, transcribeSyntheticPilotAudio } from '@/lib/ot/bridge-pilot-assistant'
+import { pilotDailyQuota, pilotFixture, parsePilotQuery, matchesPilotFixture, isSyntheticEvidence, parsePilotAudioForm, parsePilotConfirmedText, pilotAudioQuestion, transcribeSyntheticPilotAudio } from '@/lib/ot/bridge-pilot-assistant'
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'
@@ -41,12 +41,17 @@ export async function POST(request: NextRequest) {
       body = scope
     } else {
       const raw = await request.text()
-      if (raw.length > 4096) return reply({ error: 'Consulta no permitida.' }, 400)
+      if (raw.length > 16000) return reply({ error: 'Consulta no permitida.' }, 400)
       let candidate
       try { candidate = JSON.parse(raw) } catch { return reply({ error: 'Consulta no válida.' }, 400) }
       if (!matchesPilotFixture(candidate?.empresa_id, candidate?.ot_id, candidate?.caso_id))
         return reply({ error: 'IA solo disponible en la OT 71 ficticia del piloto.' }, 403)
-      query = parsePilotQuery(candidate)
+      if (Object.hasOwn(candidate, 'texto_consentido')) {
+        const parsed = parsePilotConfirmedText(candidate)
+        if (parsed) { query = parsed.query; priorTurn = parsed.priorTurn }
+      } else if (raw.length <= 4096) {
+        query = parsePilotQuery(candidate)
+      }
       if (!query) return reply({ error: 'Consulta de prueba no permitida. Usa solo datos ficticios, sin datos personales ni credenciales.' }, 400)
       body = {empresa_id:candidate.empresa_id, ot_id:candidate.ot_id, caso_id:candidate.caso_id}
     }

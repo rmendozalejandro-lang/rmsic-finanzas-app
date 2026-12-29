@@ -163,3 +163,25 @@ export async function transcribeSyntheticPilotAudio(
 export function pilotDailyQuota(now = new Date()): number {
   return now.toISOString().slice(0, 10) === '2026-12-29' ? 20 : 5
 }
+
+// V84: explicitly confirmed local transcript only. The same central engine
+// receives the natural question, without the audio provider or fixed intents.
+export function parsePilotConfirmedText(body: unknown): { query: PilotQuery; priorTurn?: PilotPriorTurn } | null {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return null
+  const b = body as Record<string, unknown>
+  const keys = ['empresa_id','ot_id','caso_id','consulta_ficticia','texto_consentido','pregunta']
+  const hasPrior = Object.hasOwn(b,'turno_anterior') || Object.hasOwn(b,'contexto_consentido')
+  if (hasPrior) keys.push('turno_anterior','contexto_consentido')
+  if (Object.keys(b).length !== keys.length || keys.some(k => !Object.hasOwn(b,k)) ||
+      b.consulta_ficticia !== true || b.texto_consentido !== true ||
+      typeof b.empresa_id !== 'string' || typeof b.ot_id !== 'string' || typeof b.caso_id !== 'string' ||
+      !matchesPilotFixture(b.empresa_id,b.ot_id,b.caso_id) || typeof b.pregunta !== 'string') return null
+  const command = b.pregunta.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase()
+    .replace(/[^a-z0-9 ]/g,' ').trim().replace(/\s+/g,' ').replace(/^(?:(?:hey|oye) )?tralixia /,'')
+  if (/^(?:nueva consulta|enviar consulta|si autorizo|si envia la consulta|no autorizo|no cancelar|descartar consulta|cancelar consulta|finalizar conversacion)$/.test(command)) return null
+  const query = pilotAudioQuestion({empresa_id:b.empresa_id,ot_id:b.ot_id,caso_id:b.caso_id}, b.pregunta)
+  if (!query) return null
+  const priorTurn = hasPrior ? parsePilotPriorTurn(b.turno_anterior) : null
+  if (hasPrior && (b.contexto_consentido !== true || !priorTurn)) return null
+  return { query, ...(priorTurn ? { priorTurn } : {}) }
+}
