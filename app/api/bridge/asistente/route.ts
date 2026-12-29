@@ -24,6 +24,7 @@ export async function POST(request: NextRequest) {
   const token = request.headers.get('authorization')?.match(/^Bearer ([^\s]+)$/i)?.[1]
   if (!token) return reply({ error: 'Sesión requerida.' }, 401)
   try {
+    const started = performance.now()
     const multipart = request.headers.get('content-type')?.toLowerCase().startsWith('multipart/form-data;') === true
     let body: { empresa_id: string; ot_id: string; caso_id: string }
     let audio: File | null = null
@@ -50,6 +51,7 @@ export async function POST(request: NextRequest) {
       body = {empresa_id:candidate.empresa_id, ot_id:candidate.ot_id, caso_id:candidate.caso_id}
     }
     const { empresa_id: empresaId, ot_id: otId, caso_id: casoId } = body
+    const authorizationStarted = performance.now()
     // Reuse the established authorization and RLS-scoped dry run.
     const checkURL = new URL('/api/bridge/context', request.url)
     checkURL.search = new URLSearchParams({ empresa: empresaId, ot: otId, validar_asistente: '1' }).toString()
@@ -60,6 +62,8 @@ export async function POST(request: NextRequest) {
         scope.estado !== 'contexto_validado' || scope.iaInvocada !== false)
       return reply({ error: 'Contexto no autorizado.' }, 403)
 
+    const authorizationMs = Math.round(performance.now() - authorizationStarted)
+    const evidenceStarted = performance.now()
     const db = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false },
       global: { headers: { Authorization: 'Bearer ' + token } } })
     const capacity = await db.from('empresa_capacidades').select('habilitado,configuracion')
@@ -74,10 +78,12 @@ export async function POST(request: NextRequest) {
         caso.data.titulo !== pilotFixture.title || caso.data.estado !== 'activo' ||
         !isSyntheticEvidence(eventos.data, decisiones.data, relaciones.data))
       return reply({ error: 'El caso ficticio cambió. No se enviarán antecedentes a IA.' }, 409)
+    const evidenceMs = Math.round(performance.now() - evidenceStarted)
     const openAiKey = process.env.OPENAI_API_KEY
     if (!openAiKey) return reply({ error: 'La clave de IA del entorno de pruebas no está configurada.' }, 503)
     // Unique daily slots remain effective under concurrency or serverless restarts.
     // No quota is restored after a provider failure (a request may have been billed).
+    const quotaStarted = performance.now()
     const dailyQuota = pilotDailyQuota()
     let reserved = false
     for (let slot = 1; slot <= dailyQuota; slot++) {
@@ -88,6 +94,8 @@ export async function POST(request: NextRequest) {
     if (!reserved) return reply({ error: `Límite de ${dailyQuota} consultas diarias del piloto alcanzado.` }, 429)
     // The same daily attempt covers one transcription + one central reply.
     // No audio leaves the pilot until all scope/evidence/quota checks succeeded.
+    const quotaMs = Math.round(performance.now() - quotaStarted)
+    const transcriptionStarted = performance.now()
     let transcripcion: string | undefined
     if (audio) {
       try { transcripcion = await transcribeSyntheticPilotAudio({ ...body, audio, consent: true }, openAiKey, process.env) }
@@ -97,6 +105,8 @@ export async function POST(request: NextRequest) {
     }
     if (!query) return reply({ error: 'Consulta no permitida.' }, 400)
     const { pregunta } = query
+    const transcriptionMs = audio ? Math.round(performance.now() - transcriptionStarted) : 0
+    const modelStarted = performance.now()
     const respuesta = await generateVivaAssistantReply({
       ot: { id: otId, empresa_id: empresaId, folio: 71, titulo: pilotFixture.title,
         descripcion_solicitud: 'Ejercicio sintético sin equipos ni clientes reales.' },
@@ -108,6 +118,9 @@ export async function POST(request: NextRequest) {
       priorTurn,
       openAiKey, openAiModel: process.env.OPENAI_MODEL || 'gpt-5.5'
     })
+    // Only elapsed milliseconds; never include text, identifiers, audio or token.
+    console.info('bridge_pilot_timing', JSON.stringify({ authorizationMs, evidenceMs, quotaMs, transcriptionMs,
+      modelMs: Math.round(performance.now() - modelStarted), totalMs: Math.round(performance.now() - started) }))
     return reply({ usuario: scope.usuario, empresaId, otId, casoId, respuesta, iaInvocada: true, ...(transcripcion === undefined ? {} : { transcripcion }) })
   } catch {
     // Never return provider internals, credentials or text to diagnostic logs.

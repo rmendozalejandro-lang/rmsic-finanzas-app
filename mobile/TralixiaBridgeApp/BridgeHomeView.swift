@@ -880,31 +880,33 @@ struct BridgeHomeView: View {
                       let user = pilotUserID else { return "Selecciona una OT autorizada primero." }
                 let token = pilotToken
                 let assistant = try BridgeAssistantClient(baseURL: url, session: session)
-                let result = try await assistant.validatePilotContext(orderID: orderID, companyID: companyID, userID: user, accessToken: token)
-                guard validSend(generation: generation, token: token),
-                      scenePhase != .background || mayContinueInBackground,
-                      pilotCompanyID == companyID, pilotOrderID == orderID, pilotUserID == user else {
-                    return nil
-                }
-                lastActivity = Date()
                 if BridgeTechnicalIntent.isVerification(command) {
+                    // Preserve the explicit read-only dry run on every authorized OT.
+                    let result = try await assistant.validatePilotContext(orderID: orderID, companyID: companyID, userID: user, accessToken: token)
+                    guard validSend(generation: generation, token: token),
+                          scenePhase != .background || mayContinueInBackground,
+                          pilotCompanyID == companyID, pilotOrderID == orderID, pilotUserID == user else { return nil }
+                    lastActivity = Date()
                     return "Contexto del asistente central verificado. " +
                         String(result.eventos) + " eventos recientes, " +
                         String(result.decisiones) + " decisiones y " +
                         String(result.relaciones) + " relaciones visibles. Esta comprobación no invocó inteligencia artificial."
                 }
-                guard companyID.uuidString.lowercased() == "10000000-0000-4000-8000-000000000001",
-                      orderID.uuidString.lowercased() == "71000000-0000-4000-8000-000000000001",
-                      result.casoId.uuidString.lowercased() == "71000000-0000-4000-8000-000000000002" else {
+                // V82: the POST independently verifies membership, exact OT/case,
+                // capability, evidence and quota. No duplicate preflight GET.
+                guard BridgeOpenPilotQuestion.matchesScope(companyID: companyID, orderID: orderID) else {
                     return "La inteligencia artificial del piloto solo está habilitada en RMSIC, OT 71 ficticia. No envié información."
                 }
+                let caseID = BridgeOpenPilotQuestion.vivaCase
+                guard validSend(generation: generation, token: token),
+                      scenePhase != .background || mayContinueInBackground,
+                      pilotCompanyID == companyID, pilotOrderID == orderID, pilotUserID == user else { return nil }
                 do {
                     let answer: BridgePilotReply
                     if let question = openQuestion {
-                        guard openPilotQuestions, BridgeOpenPilotQuestion.matchesScope(companyID: companyID, orderID: orderID),
-                              result.casoId == BridgeOpenPilotQuestion.vivaCase else { return nil }
+                        guard openPilotQuestions else { return nil }
                         answer = try await assistant.askPilotOpen(orderID: orderID, companyID: companyID,
-                            caseID: result.casoId, userID: user, question: question, consent: openPilotQuestions, accessToken: token)
+                            caseID: caseID, userID: user, question: question, consent: openPilotQuestions, accessToken: token)
                     } else {
                         guard let technical = technicalQuery else { return nil }
                         let intent: BridgePilotIntent
@@ -917,7 +919,7 @@ struct BridgeHomeView: View {
                         case .pending: intent = .pending
                         }
                         answer = try await assistant.askPilot(orderID: orderID, companyID: companyID,
-                            caseID: result.casoId, userID: user, intent: intent, accessToken: token)
+                            caseID: caseID, userID: user, intent: intent, accessToken: token)
                     }
                     guard validSend(generation: generation, token: token),
                           scenePhase != .background || mayContinueInBackground,
